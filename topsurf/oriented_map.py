@@ -1077,10 +1077,30 @@ class OrientedMap:
         if check:
             self._check_half_edge(h)
         return perm_orbit_size(self._vp, h)
+        
+
+    def at_same_vertex(self, h0, h1, check=True):
+        r"""
+        Return whether h0 and h1 are incident to the same vertex or not.
+
+        """
+
+        if check:
+            self.check()
+            h0 = self._check_half_edge(h0)
+            h1 = self._check_half_edge(h1)
+
+        cur = self.next_at_vertex(h1)
+        while cur != h0:
+            if cur == h1:
+                return False
+            cur = self.next_at_vertex(cur)
+        return True
+        
 
     def vertex_turn(self, h0, h1):
         r"""
-        Return the number of turns from h0 to h1 around a vertex
+        Return the number of turns from h0 to h1 around a vertex.
 
         EXAMPLES:
 
@@ -1120,6 +1140,26 @@ class OrientedMap:
         if check:
             self._check_half_edge(h)
         return perm_orbit_size(self._fp, h)
+
+        
+    def in_same_face(self, h0, h1, check=True):
+        r"""
+        Return whether h0 and h1 are incident to the same face or not.
+
+        """
+
+        if check:
+            self.check()
+            h0 = self._check_half_edge(h0)
+            h1 = self._check_half_edge(h1)
+
+        cur = self.next_in_face(h1)
+        while cur != h0:
+            if cur == h1:
+                return False
+            cur = self.next_in_face(cur)
+        return True
+        
 
     def face_turn(self, h0, h1):
         r"""

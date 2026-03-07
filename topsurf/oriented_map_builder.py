@@ -5,15 +5,16 @@ This file provides the stadart operations that appear in the recursive decomposi
 from topsurf import *
 
 def atomic():
-    OrientedMap(vp=[], mutable = True)
+    return OrientedMap(vp=[], mutable = True)
 
-def bridge(m1, m2, r1=None, r2=None, check=True):
+def bridge(m1, m2, r1=None, r2=None, check=True, ret = True):
     r"""
     Add a copy of ``m2`` in ``m1`` and joins them with an edge from the root corner of ``m1`` to the co-root corner of ``m2``. 
 
     INPUT:
         - ``m1`, ``m2``: maps
         - ``r1``, ``r2``: their root half edges, if ``None`` then assumed to be 2ni-2
+        - ``ret``: boolean, set to ``True`` to return the map.
 
     EXAMPLES::
 
@@ -45,14 +46,18 @@ def bridge(m1, m2, r1=None, r2=None, check=True):
         m1.disjoint_union(m2, check=False)
         m1.add_edge(r1, m1._fp[n1+r2])
 
+    if ret:
+        return m1
 
-def peninsula(m1, m2, r1=None, r2=None, check=True):
+
+def peninsula(m1, m2, r1=None, r2=None, check=True, ret = True):
     r"""
     Add an edge to ``m2`` so that its outer face has degree 2 and merge its root corner to the one of ``m1``. If the root half edge is not provided it is assumed to be 2n-2. If ``m2`` is a single vertex then ``m2`` is replaced by an edge.
 
     INPUT:
         - ``m1``, ``m2``: maps
         - ``r1``, ``r2``: their root half edges, if ``None`` then assumed to be 2ni-2
+        - ``ret``: boolean, set to ``True`` to return the map.
     
     EXAMPLES::
 
@@ -90,8 +95,11 @@ def peninsula(m1, m2, r1=None, r2=None, check=True):
         else:
             m1.add_edge(r2, m1.next_in_face(r2))
 
+    if ret:
+        return m1
 
-def close_face(m, k, r=None, check=True):
+
+def close_face(m, k, r=None, check=True, ret = True):
     r"""
     Add a edge between ``r`` and the (k-1)th next corner in its face, creating a face of degree k. Raises an error is the face has degree less than k-1.
 
@@ -99,6 +107,7 @@ def close_face(m, k, r=None, check=True):
         - ``m``: a map
         - ``k``: the degree of the face to create
         - ``r``: the root half edge, if ``None`` then assumed to be 2n-2
+        - ``ret``: boolean, set to ``True`` to return the map.
 
     EXAMPLES::
 
@@ -132,17 +141,20 @@ def close_face(m, k, r=None, check=True):
             if c == r and i != k-2:
                 raise ValueError("k is larger than the degree of the face")
         m.add_edge(r, c)
+    if ret:
+        return m
 
 
 
-def split_vertex(m, k, r=None, check=True):
+def split_vertex(m, k, r=None, check=True, ret = True):
     r"""
     Splits the root vertex and the kth edge around it from ``r`` in two, creating a vertex of degree ``k`` and a new edge.
 
     INPUT:
         - ``m``: a map
-        - ``k``: the degree of the certex to create
+        - ``k``: the degree of the vertex to create
         - ``r``: the root half edge, if ``None`` then assumed to be 2n-2
+        - ``ret``: boolean, set to ``True`` to return the map.
 
     EXAMPLES::
 
@@ -180,10 +192,39 @@ def split_vertex(m, k, r=None, check=True):
             h1 = m.previous_in_face(c)
             m.insert_edge(h0, h1)
             m.move_half_edge(n+1, h1)
+    if ret:
+        return m
             
         
         
+def add_handle(m, c, r=None, check=True, ret = True):
+    r"""
+    Add an edge in the map ``m``between the root corner ``r`` and the corner ``c`` which is assumed not to belong to the outer face, increasing the genus of the map.
 
+    INPUT:
+        - ``m``: a map
+        - ``c``: the corner in which to add the edge
+        - ``r``: the root half edge, if ``None`` then assumed to be 2n-2
+        - ``ret``: boolean, set to ``True`` to return the map.
+    
+    """
+
+    if check:
+        m._assert_mutable()
+        m._check()
+        c = m._check_half_edge(c)
+    if r is None:
+        r = len(m._vp)-2
+    elif check:
+        r = m._check_half_edge(r)
+
+    if m.in_same_face(c, r):
+        raise ValueError("Both corners are on the same face.")
+
+    m.add_edge(r, c, check=False)
+    if ret:
+        return m
+        
 
 
 
