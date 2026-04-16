@@ -3,6 +3,7 @@ This file provides the operations that appear in the gasket decomposition of 3-c
 """
 
 from topsurf import *
+from collections import defaultdict
 
 def atomic_3colmap(color=0):
     return ColoredOrientedMap(vp=[], vcolors={-1:color}, mutable = True)
@@ -10,7 +11,44 @@ def atomic_3colmap(color=0):
 color_corresp = {0: 'white', 1: 'black', 2:'red'}
 
 def plot_3col(m):
-    return m.plot(vertex_colors=color_corresp)
+    
+    vert_cols = defaultdict(list)
+    for i, v in enumerate(m.vertices()):
+        c = color_corresp.get(m.vertex_color(v[0]))
+        if c is not None:
+            vert_cols[c].append(i)
+    #plt = PlanarLayout(m)
+    #plt.refine()
+
+    G, embedding, root_edge, edge_vertices = m.graph(root=len(m._vp) - 2, subdivide=2)
+    pos = G.layout_planar(on_embedding=embedding, external_face=root_edge)
+
+    from sage.plot.graphics import Graphics
+    from sage.plot.point import point2d
+    from sage.plot.line import line2d
+    from sage.plot.text import text
+
+    G = Graphics()
+    for e in edge_vertices:
+        for i in range(1, len(e)):
+            start = (pos[e[i-1]][0], pos[e[i-1]][1])
+            end = (pos[e[i]][0], pos[e[i]][1])
+            G += line2d([start, end], color="black", zorder=0)
+    G += point2d([(pos[i][0], pos[i][1]) for i in range(m.num_vertices())], 
+                color = "black", pointsize=40, zorder=8)
+    G += point2d([(pos[i][0], pos[i][1]) for i in vert_cols['white']],
+                    color="white",
+                    pointsize=30, zorder=10)
+    G += point2d([(pos[i][0], pos[i][1]) for i in vert_cols['black']],
+                    color="black",
+                    pointsize=30, zorder=10)
+    G += point2d([(pos[i][0], pos[i][1]) for i in vert_cols['red']],
+                    color="red",
+                    pointsize=30, zorder=10)
+    G.axes(False)
+    return G
+    
+    #return m.plot(vertex_colors=color_corresp)
         
 
 def bridge_3col(m1, m2, r1=None, r2=None, check=True):
@@ -146,7 +184,7 @@ def sew_face_3col(mgray, mred, cw, rgray=None, rred = None, check=True):
     else:
         new_root = ngray+rred
     cur_corner = rgray
-    cur_half_edge = ngray+rred
+    cur_half_edge = ngray+max(rred, 0)
     for l in cw[:-1]:
         for i in range(l):
             cur_corner = mgray.next_in_face(cur_corner)
@@ -214,7 +252,7 @@ def expand_vertex_3col(mred, mgray, cw,  rred=None, rgray=None, swap=False, shif
         if mgray.face_degree(rgray) != len(cw)-1:
             raise ValueError("The length of the connection word doesn't match the degree of the outer face.")
 
-    empty_deg = mred.vertex_degree(rred) == sum(cw)+1
+    empty_deg = mred.vertex_degree(rred) == (sum(cw)+1)
     
     cur_half_edge = rred
     if ngray >0:
@@ -225,15 +263,15 @@ def expand_vertex_3col(mred, mgray, cw,  rred=None, rgray=None, swap=False, shif
         for l in cw[:-1]:
             for i in range(l):
                 nexth = mred.previous_at_vertex(cur_half_edge)
-                mred.move_half_edge(cur_half_edge, cur_corner)
+                mred.move_half_edge(cur_half_edge, cur_corner, check=False)
                 cur_half_edge = nexth
             cur_corner = mred.next_in_face(cur_corner)
         for i in range(cw[-1]):
             nexth = mred.previous_at_vertex(cur_half_edge)
-            mred.move_half_edge(cur_half_edge, cur_corner)
+            mred.move_half_edge(cur_half_edge, cur_corner, check=False)
             cur_half_edge = nexth
         nexth = mred.previous_at_vertex(cur_half_edge)
-        mred.move_half_edge(cur_half_edge, cur_corner)
+        mred.move_half_edge(cur_half_edge, cur_corner, check=False)
         if empty_deg:
             mred.add_edge(-1, mred.previous_in_face(cur_corner), v0_color=0)
         else:
@@ -243,13 +281,13 @@ def expand_vertex_3col(mred, mgray, cw,  rred=None, rgray=None, swap=False, shif
         cur_corner = cur_half_edge
         nexth = mred.previous_at_vertex(cur_half_edge)
         if swap or shift:
-            mred.move_half_edge(cur_half_edge, -1, v_color = 1)
+            mred.move_half_edge(cur_half_edge, -1, v_color = 1, check=False)
         else:
-            mred.move_half_edge(cur_half_edge, -1, v_color = 0)    
+            mred.move_half_edge(cur_half_edge, -1, v_color = 0, check=False)    
         for i in range(cw[0]):
             cur_half_edge = nexth
             nexth = mred.previous_at_vertex(cur_half_edge)
-            mred.move_half_edge(cur_half_edge, cur_corner)
+            mred.move_half_edge(cur_half_edge, cur_corner, check=False)
         if empty_deg:
             mred.add_edge(-1, mred._ep(cur_half_edge), v0_color=0)
         else:
