@@ -2,7 +2,7 @@ r"""
 This file provides the operations that appear in the gasket decomposition of 3-colored planar maps
 """
 
-from topsurf import *
+from combisurf import *
 from collections import defaultdict
 
 def atomic_3colmap(color=0):
