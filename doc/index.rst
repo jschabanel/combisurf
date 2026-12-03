@@ -1,5 +1,5 @@
 combisurf: surface topology in SageMath
-=====================================
+========================================
 
 combisurf is a Python package for working with flat surfaces in `SageMath
 <https://sagemath.org>`_.
@@ -12,6 +12,34 @@ Module Reference
 
 .. toctree::
    :maxdepth: 1
+   :caption: Core
 
-   permutation
    oriented_map
+   oriented_map_builder
+   permutation
+   word
+   word_family
+   lyndon_word_family
+   misc
+   colored_map
+   colored_map_builder
+   geometric_intersection
+   crossing_arcs
+   conjugate_tree
+   conjugate_tree_naive
+   isomorphism
+   isomorphism_naive
+
+.. toctree::
+   :maxdepth: 1
+   :caption: C library
+
+   c/perm
+   c/misc
+   c/omap
+   c/omap_algorithms
+
+.. toctree::
+   :maxdepth: 1
+
+   references

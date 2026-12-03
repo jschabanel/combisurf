@@ -3,6 +3,19 @@ Combinatorial maps on oriented surfaces
 
 The main class in this module is :class:`OrientedMap` which describes a
 cell decomposition of an oriented surface.
+
+A *walk* on a map is a word (see :mod:`combisurf.word`) whose letters are
+active half-edges of the map and such that each half-edge ends at the vertex
+where the next one starts. It can be given as a string such as ``"0,~1"``, a
+list of integers or an ``array('i')``. A walk is *closed* if moreover its last
+half-edge ends at the vertex where its first one starts.
+
+A *multiwalk* is a finite collection of walks with non-negative integer
+multiplicities. It can be given as a single walk (with multiplicity one), a
+list of walks ``[w0, w1, ...]`` (each with multiplicity one) or a list of pairs
+``[(w0, m0), (w1, m1), ...]``. It is taken as given: backtracking is not
+simplified, repeated walks are not merged and conjugate closed walks are not
+identified.
 """
 # ****************************************************************************
 #  This file is part of combisurf
@@ -32,18 +45,21 @@ cell decomposition of an oriented surface.
 import collections
 import itertools
 import numbers
+import operator
 from array import array
 
 from sage.structure.richcmp import op_LT, op_LE, op_EQ, op_NE, op_GT, op_GE, rich_to_bool
 
-from combisurf.permutation import (perm_init, perm_check, perm_cycles, perm_on_array, perm_on_edge_array,
-                          perm_invert, perm_conjugate, perm_conjugate_transposition_inplace, perm_cycle_string, perm_cycles_lengths,
+from combisurf.misc import array_hash
+from combisurf.permutation import (perm_init, perm_check, perm_trim, perm_cycles, perm_on_array, perm_on_edge_array,
+                          perm_invert, perm_conjugate, perm_conjugate_transposition_inplace, perm_cycle_string, perm_dense_cycles, perm_cycles_lengths,
                           perm_cycles_to_string, perm_on_list, perm_on_edge_list, perm_cycle_type,
                           perm_num_cycles, str_to_cycles, str_to_cycles_and_data, perm_compose, perm_from_base64_str,
                           uint_base64_str, uint_from_base64_str, perm_base64_str,
                           perm_orbit, perm_orbit_size,
-                          perms_are_transitive, perms_orbits, perm_edge_orbits, edge_relabelling_from, array_hash)
-from topsurf.planar_layout import PlanarLayout
+                          perms_are_transitive, perm_edge_orbits)
+from combisurf.word import word_init, word_string
+from combisurf import isomorphism, isomorphism_naive
 
 def check_relabelling(arg, ne):
     r"""
@@ -90,14 +106,6 @@ def check_relabelling(arg, ne):
     return p
 
 
-
-def remove_trailing_minus_ones(p):
-    while p and p[-2] == -1:
-        if p[-1] != -1:
-            raise ValueError("invalid permutation")
-        p.pop()
-        p.pop()
-
 # half-edge versus dart
 
 # TODO: make sure to remove trailing -1 to make equality consistent
@@ -116,7 +124,7 @@ class OrientedMap:
 
     An ``OrientedMap`` is encoded by three permutations called the *vertex permutation*,
     the *edge permutation* and the *face permutation*. The edge permutation is always
-    implicit and the vertex and face permutations are always abreviated as ``vp`` and
+    implicit and the vertex and face permutations are always abbreviated as ``vp`` and
     ``fp``. The cycles in the cycle decomposition of ``vp`` and ``fp`` encode
     respectively the vertices and the faces of the map. The domain of the permutations
     is the set of *half-edges* of the map. Each *half-edge* could either be
@@ -182,7 +190,7 @@ class OrientedMap:
         sage: OrientedMap(vp="(2,5,~2,~5)").vertex_permutation()
         array('i', [-1, -1, -1, -1, 10, 11, -1, -1, -1, -1, 5, 4])
 
-    In cycle notation, if an half-edge is not mentionned then the corresponding edge is folded::
+    In cycle notation, if an half-edge is not mentioned then the corresponding edge is folded::
 
         sage: OrientedMap(vp="(0,1)(~0)")
         OrientedMap("(0,1)(~0)", "(0,~0,1)")
@@ -247,12 +255,6 @@ class OrientedMap:
                 if ii != -1:
                     fp[ii] = i
 
-        if len(vp) != len(fp):
-            raise ValueError(f"inconsistent input: vp has length {len(vp)} while fp has length {len(fp)}")
-
-        remove_trailing_minus_ones(vp)
-        remove_trailing_minus_ones(fp)
-
         self._vp = vp
         self._fp = fp
         self._mutable = mutable
@@ -260,6 +262,14 @@ class OrientedMap:
         if check:
             self._check(ValueError)
 
+    def _clear_trailing_edges(self):
+        vp = self._vp
+        fp = self._fp
+        while vp and vp[-2] == -1:
+            vp.pop()
+            vp.pop()
+            fp.pop()
+            fp.pop()
 
     def _half_edge_string(self, e):
         return '~%d' % (e // 2) if e % 2 else '%d' % (e // 2)
@@ -285,21 +295,31 @@ class OrientedMap:
             return h ^ 1
 
     def _check(self, error=RuntimeError):
-        ne = len(self._vp) // 2
-
         if not (hasattr(self, '_vp') and hasattr(self, '_fp')):
             raise error("missing attributes: these must be _vp, _ep, _fp, _data")
-        if not perm_check(self._vp, 2 * ne):
+        if not perm_check(self._vp):
             raise error(f"vp is not a permutation: {self._vp}")
-        if not perm_check(self._fp, 2 * ne):
+        if not perm_check(self._fp):
             raise error(f"fp is not a permutation: {self._fp}")
+        if len(self._vp) != len(self._fp):
+            raise error("vp and fp have different lengths")
+        if len(self._vp) % 2:
+            raise error("vp and fp must have even lengths")
 
-        if self._vp and (self._vp[-2] == -1 or self._fp[-2] == -1):
-            raise error("trailing -1 in vertex or face permutation")
+        ne = len(self._vp) // 2
+        if ne == 0:
+            return
 
         for h in range(2 * ne):
             if (self._vp[h] == -1) != (self._fp[h] == -1):
-                raise ValueError(f"vp (={self._vp}) and fp (={self._fp}) with different domains")
+                raise error(f"vp (={self._vp}) and fp (={self._fp}) with different domains")
+
+        for e in range(ne):
+            if self._vp[2 * e] == -1 and self._vp[2 * e + 1] != -1:
+                raise error(f"half-edge {2 * e + 1} is active but its twin {2 * e} is not")
+
+        if self._vp[-2] == -1 or self._fp[-2] == -1:
+            raise error("trailing inactive edges")
 
         for h in range(2 * ne):
             if self._vp[h] != -1 and self._fp[self._ep(self._vp[h])] != h:
@@ -389,7 +409,7 @@ class OrientedMap:
             sage: OrientedMap("(0,1,~1)")._check_half_edge(1)
             Traceback (most recent call last):
             ...
-            ValueError: invalid half-edge (=1); the underlying edge is folded
+            ValueError: inactive half-edge (=1)
         """
         if not isinstance(h, numbers.Integral):
             raise TypeError(f"invalid half-edge {h} of type {type(h).__name__}")
@@ -397,7 +417,7 @@ class OrientedMap:
         if h < 0 or h >= len(self._vp):
             raise ValueError(f"half-edge number out of range (={h})")
         if self._vp[h] == -1:
-            raise ValueError(f"invalid half-edge (={h}); the underlying edge is folded")
+            raise ValueError(f"inactive half-edge (={h})")
         return h
 
     def _check_half_edge_or_negative(self, h):
@@ -405,12 +425,11 @@ class OrientedMap:
             raise TypeError(f"invalid half-edge {h} of type {type(h).__name__}")
         h = int(h)
         if h >= 0:
-            if  h >= len(self._vp):
-                raise ValueError(f"half-edge number out of range (={h})")
-            if self._vp[h] == -1:
-                raise ValueError(f"invalid half-edge (={h}); the underlying edge is folded")
+            self._check_half_edge(h)
         return h
 
+    # TODO: this does not make any sense, self._ep(h) == 0 is not testing
+    # at all that the edge is folded
     def _check_half_edge_folded(self, h):
         if not isinstance(h, numbers.Integral):
             raise TypeError(f"invalid half-edge {h} of type {type(h).__name__}")
@@ -429,6 +448,265 @@ class OrientedMap:
         if self._vp[2 * e] == -1:
             raise ValueError(f"inactive edge e={e}")
         return e
+
+    def _check_face_index(self, f):
+        if not isinstance(f, numbers.Integral):
+            raise TypeError(f"invalid face {f}")
+        f = int(f)
+        if f < 0 or f >= self.num_faces():
+            raise ValueError(f"face number out of range f={f}")
+        return f
+
+    def _check_walk(self, w, closed=False):
+        r"""
+        Check that ``w`` is a walk on this map and return it as an ``array('i')``.
+
+        See the module documentation for the definition of a walk.
+
+        INPUT:
+
+        - ``w`` -- a string, a list of integers or an array
+
+        - ``closed`` -- boolean (default: ``False``); whether the walk must be closed
+
+        OUTPUT: the walk as an ``array('i')``. If ``w`` is already an
+        ``array('i')`` then ``w`` itself is returned, not a copy.
+
+        Raise a ``ValueError`` if ``w`` is not a walk on this map, or not a
+        closed one when ``closed=True``.
+
+        TESTS::
+
+            sage: from array import array
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(fp="(0,1,~0,~1)")
+
+            sage: w = array("i", [0, 2])
+            sage: m._check_walk(w) is w
+            True
+            sage: m._check_walk([0, 2])
+            array('i', [0, 2])
+            sage: m._check_walk("0,~1")
+            array('i', [0, 3])
+            sage: m._check_walk(array("I", [0, 2]))
+            array('i', [0, 2])
+            sage: m._check_walk([0, 3, 5])
+            Traceback (most recent call last):
+            ...
+            ValueError: invalid walk [0, 3, 5]: half-edge number out of range (=5) at position 2
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,~5)(~2,5,~3)")
+            sage: m._check_walk([0, 2])
+            array('i', [0, 2])
+            sage: m._check_walk([0, 0])
+            Traceback (most recent call last):
+            ...
+            ValueError: invalid walk [0, 0]: 0 at position 0 ends at vertex 1 but 0 at position 1 starts at vertex 0
+            sage: m._check_walk([0, 2], closed=True)
+            Traceback (most recent call last):
+            ...
+            ValueError: non-closed walk [0, 2]: 2 at position 1 ends at vertex 2 but 0 at position 0 starts at vertex 0
+        """
+        w = word_init(w)
+        h2v = self.half_edge_to_vertex()
+
+        hprev = None # previous half-edge
+        for i, h in enumerate(w):
+            try:
+                self._check_half_edge(h)
+            except ValueError as e:
+                raise ValueError(f"invalid walk {word_string(w)}: {e} at position {i}") from None
+            if hprev is not None and h2v[hprev ^ 1] != h2v[h]:
+                raise ValueError(f"invalid walk {word_string(w)}: {hprev} at position {i - 1} ends at vertex {h2v[hprev ^ 1]} but {h} at position {i} starts at vertex {h2v[h]}")
+            hprev = h
+
+        if w and closed and h2v[w[0]] != h2v[w[-1] ^ 1]:
+            raise ValueError(f"non-closed walk {word_string(w)}: {w[-1]} at position {len(w) - 1} ends at vertex {h2v[w[-1] ^ 1]} but {w[0]} at position 0 starts at vertex {h2v[w[0]]}")
+
+        return w
+
+    def _check_multiwalk(self, words, multiplicities=None, closed=False):
+        r"""
+        Return the multiwalk given by ``words`` and ``multiplicities`` in normal form.
+
+        See the module documentation for the definitions of walks and
+        multiwalks. The normal form does minimal work: the walks are checked and
+        converted with :meth:`_check_walk` and the ones with multiplicity zero
+        are dropped, but backtracking is not simplified, repeated walks are not
+        merged and conjugate closed walks are not identified.
+
+        INPUT:
+
+        - ``words`` -- a single walk, a list of walks ``[w0, w1, ...]`` or a list of
+          pairs ``[(w0, m0), (w1, m1), ...]`` where ``m0``, ``m1``, ... are
+          non-negative integers. The items of a list must be either all walks or
+          all pairs.
+
+        - ``multiplicities`` -- (optional) a list of non-negative integers with the
+          same length as ``words``. Only allowed when ``words`` is a list of walks.
+          If not provided, the multiplicities are taken from the pairs, or set to
+          `1` for a list of walks.
+
+        - ``closed`` -- (boolean, default ``False``) whether the walks must be closed
+
+        OUTPUT: a pair ``(words, multiplicities)`` of lists of the same length,
+        where ``words`` contains arrays ``array('i')`` and ``multiplicities``
+        contains positive Python integers. The walks with multiplicity zero in
+        the input are dropped, so the output can be shorter than the input.
+
+        Raise a ``TypeError`` or a ``ValueError`` if the input is not a valid
+        multiwalk.
+
+        TESTS::
+
+            sage: from array import array
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(fp="(0,1,~0,~1)")
+
+        A single walk::
+
+            sage: m._check_multiwalk(array("i", [0, 2]))
+            ([array('i', [0, 2])], [1])
+            sage: m._check_multiwalk([0, 2])
+            ([array('i', [0, 2])], [1])
+            sage: m._check_multiwalk("0,~0")
+            ([array('i', [0, 1])], [1])
+
+        A list of walks, with or without multiplicities::
+
+            sage: m._check_multiwalk([])
+            ([], [])
+            sage: m._check_multiwalk([[0, 2], [], "0,~1"])
+            ([array('i', [0, 2]), array('i'), array('i', [0, 3])], [1, 1, 1])
+            sage: m._check_multiwalk([[0, 2], [1, 3], [0]], [2, 0, 1])
+            ([array('i', [0, 2]), array('i', [0])], [2, 1])
+            sage: m._check_multiwalk(iter([[0, 2], [1]]), (3, 4))
+            ([array('i', [0, 2]), array('i', [1])], [3, 4])
+
+        A list of pairs (walk, multiplicity)::
+
+            sage: m._check_multiwalk([([0, 2], 1), ([], 3), ("0,1", 2), ([0, 0], 0)])
+            ([array('i', [0, 2]), array('i'), array('i', [0, 2])], [1, 3, 2])
+
+        Closed walks::
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0,3,4)(~1,~4,~5)(~2,5,~3)")
+            sage: m._check_multiwalk([[0, 1], [0, 2]])
+            ([array('i', [0, 1]), array('i', [0, 2])], [1, 1])
+            sage: m._check_multiwalk([[0, 1], [0, 2]], closed=True)
+            Traceback (most recent call last):
+            ...
+            ValueError: non-closed walk [0, 2]: 2 at position 1 ends at vertex 2 but 0 at position 0 starts at vertex 0
+
+        Invalid inputs::
+
+            sage: m = OrientedMap(fp="(0,1,~0,~1)")
+            sage: m._check_multiwalk([0, 2], [1])
+            Traceback (most recent call last):
+            ...
+            TypeError: invalid multiwalk: multiplicities can only be given with a list of walks
+            sage: m._check_multiwalk([([0, 2], 1)], [1])
+            Traceback (most recent call last):
+            ...
+            TypeError: invalid multiwalk: multiplicities can not be given with a list of pairs (walk, multiplicity)
+            sage: m._check_multiwalk([[0, 2], [1]], [1])
+            Traceback (most recent call last):
+            ...
+            ValueError: invalid multiwalk: got 2 walks but 1 multiplicities
+            sage: m._check_multiwalk([[0, 2], ([0, 2], 2)])
+            Traceback (most recent call last):
+            ...
+            TypeError: invalid multiwalk: the item ([0, 2], 2) at position 1 is a pair (walk, multiplicity) but the first item is a walk
+            sage: m._check_multiwalk([([0, 2], 2), [0, 2]])
+            Traceback (most recent call last):
+            ...
+            TypeError: invalid multiwalk: the item [0, 2] at position 1 is a walk but the first item is a pair (walk, multiplicity)
+            sage: m._check_multiwalk(([0, 2], 3))
+            Traceback (most recent call last):
+            ...
+            TypeError: invalid multiwalk: the input should either be a walk, a list of walks or a list of pairs (walk, multiplicity)
+            sage: m._check_multiwalk([[0], 3])
+            Traceback (most recent call last):
+            ...
+            TypeError: invalid multiwalk: the input should either be a walk, a list of walks or a list of pairs (walk, multiplicity)
+            sage: m._check_multiwalk([([0], 1), 3])
+            Traceback (most recent call last):
+            ...
+            TypeError: invalid multiwalk: the input should either be a walk, a list of walks or a list of pairs (walk, multiplicity)
+            sage: m._check_multiwalk([([0, 2], "2")])
+            Traceback (most recent call last):
+            ...
+            TypeError: invalid multiwalk: the multiplicity '2' of type str of the walk [0, 2] at position 0 must be an integer
+            sage: m._check_multiwalk([[0, 2], [1]], [1, -1])
+            Traceback (most recent call last):
+            ...
+            ValueError: invalid multiwalk: the multiplicity -1 of the walk [1] at position 1 must be non-negative
+            sage: m._check_multiwalk([([0, 3, 1, 7], 2)])
+            Traceback (most recent call last):
+            ...
+            ValueError: invalid walk [0, 3, 1, 7]: half-edge number out of range (=7) at position 3
+        """
+        # a single walk is a string, an array or a sequence of integers
+        if isinstance(words, (str, array)):
+            single = True
+        else:
+            if not isinstance(words, (list, tuple)):
+                words = list(words)
+            single = bool(words) and isinstance(words[0], numbers.Integral)
+
+        if single:
+            if multiplicities is not None:
+                raise TypeError("invalid multiwalk: multiplicities can only be given with a list of walks")
+            return [self._check_walk(words, closed=closed)], [1]
+
+        def is_pair(item):
+            # the letters of a walk are integers, so a sequence of length 2
+            # whose first entry is not an integer is a pair (walk, multiplicity)
+            return (isinstance(item, (tuple, list)) and len(item) == 2 and
+                    not isinstance(item[0], numbers.Integral))
+
+        # the first item decides whether words is a list of walks or of pairs
+        pairs = bool(words) and is_pair(words[0])
+        expected = "a pair (walk, multiplicity)" if pairs else "a walk"
+        unexpected = "a walk" if pairs else "a pair (walk, multiplicity)"
+
+        if multiplicities is None:
+            if not pairs:
+                multiplicities = [1] * len(words)
+        else:
+            if pairs:
+                raise TypeError("invalid multiwalk: multiplicities can not be given with a list of pairs (walk, multiplicity)")
+            if not isinstance(multiplicities, (list, tuple, array)):
+                multiplicities = list(multiplicities)
+            if len(multiplicities) != len(words):
+                raise ValueError(f"invalid multiwalk: got {len(words)} walks but {len(multiplicities)} multiplicities")
+
+        words_clean = []
+        multiplicities_clean = []
+        for i, item in enumerate(words):
+            if isinstance(item, numbers.Integral):
+                raise TypeError("invalid multiwalk: the input should either be a walk, a list of walks or a list of pairs (walk, multiplicity)")
+            if is_pair(item) != pairs:
+                raise TypeError(f"invalid multiwalk: the item {item!r} at position {i} is {unexpected} but the first item is {expected}")
+
+            if pairs:
+                w, m = item
+            else:
+                w, m = item, multiplicities[i]
+
+            w = self._check_walk(w, closed=closed)
+
+            if not isinstance(m, numbers.Integral):
+                raise TypeError(f"invalid multiwalk: the multiplicity {m!r} of type {type(m).__name__} of the walk {word_string(w)} at position {i} must be an integer")
+            m = int(m)
+            if m < 0:
+                raise ValueError(f"invalid multiwalk: the multiplicity {m} of the walk {word_string(w)} at position {i} must be non-negative")
+            if m == 0:
+                continue
+            words_clean.append(w)
+            multiplicities_clean.append(m)
+
+        return words_clean, multiplicities_clean
 
     @staticmethod
     def _subdivide_false(u, v, half_edge_list, h):
@@ -452,9 +730,15 @@ class OrientedMap:
         - ``directed`` (boolean, default ``False``) -- whether to return a SageMath
           ``Graph`` or ``DiGraph``
 
-        - ``subdivide`` (boolean, default ``False``) -- if ``True`` then insert
-          one vertex on each edge and two vertices on each loop so that the
-          resulting graph is simple.
+        - ``subdivide`` -- boolean, non-negative integer, or callable
+          ``(u, v, half_edge_list, h) -> k`` (default ``True``) -- if
+          ``True`` then insert one vertex on each edge and two vertices on
+          each loop so that the resulting graph is simple; if ``False`` (or
+          the integer ``0``) then never subdivide, so ``G`` is returned as a
+          multigraph with loops, exactly mirroring this map's own
+          combinatorics; a positive integer ``k`` inserts exactly ``k``
+          vertices on every edge (always simple, like ``True``); a callable
+          chooses the subdivision count per edge.
 
         - ``root`` (``None`` or a valid half-edge) -- if specified, it should be
           a half-edge that is used to identify the external face in planar drawings
@@ -479,6 +763,17 @@ class OrientedMap:
             sage: pos = G.layout_planar(on_embedding=em, external_face=root)
             sage: G.plot(pos=pos, vertex_labels=False, edge_labels=True)
             Graphics object consisting of ... graphics primitives
+
+        With ``subdivide=False``, ``G`` mirrors the map's own combinatorics
+        exactly, including a genuine loop (both half-edges of an edge at the
+        same vertex, as opposed to a folded edge where only one is active)::
+
+            sage: m = OrientedMap(vp="(0,~0)")
+            sage: G, em, root, edge_list = m.graph(subdivide=False)
+            sage: G
+            Looped multi-graph on 1 vertex
+            sage: list(G.edges(labels=False))
+            [(0, 0)]
         """
         # NOTE: sage graphs use *clockwise* order for the neighbors
         if self.has_folded_edge():
@@ -488,15 +783,28 @@ class OrientedMap:
             root = len(self._vp) - 2
 
         if subdivide is True:
+            # every loop/multi-edge always gets subdivided away, so G is
+            # always simple regardless of the map's own combinatorics
+            allow_loops = allow_multiedges = False
             subdivide = self._subdivide_true
         elif subdivide is False:
+            # never subdivided, so G must keep any loop/multi-edge as-is
+            allow_loops = allow_multiedges = True
             subdivide = self._subdivide_false
         elif isinstance(subdivide, numbers.Integral):
             k = int(subdivide)
             if k < 0:
                 raise ValueError("subdivide can not be a negative integer")
+            # a constant k>=1 subdivides every edge into a simple path;
+            # k=0 never subdivides, same as subdivide=False above
+            allow_loops = allow_multiedges = (k == 0)
             subdivide = lambda u, v, half_edge_list, h: k
-        elif not callable(subdivide):
+        elif callable(subdivide):
+            # a custom callable's per-edge behavior isn't known statically
+            # (it might leave some loop/multi-edge unsubdivided), so allow
+            # both rather than risk G.add_edge raising below
+            allow_loops = allow_multiedges = True
+        else:
             raise TypeError("subdivide must be a boolean or a callable")
 
         vertices = self.vertices()
@@ -510,10 +818,10 @@ class OrientedMap:
 
         if directed:
             from sage.graphs.digraph import DiGraph
-            G = DiGraph(len(vertices), multiedges=not subdivide, loops=not subdivide)
+            G = DiGraph(len(vertices), multiedges=allow_multiedges, loops=allow_loops)
         else:
             from sage.graphs.graph import Graph
-            G = Graph(len(vertices), multiedges=not subdivide, loops=not subdivide)
+            G = Graph(len(vertices), multiedges=allow_multiedges, loops=allow_loops)
 
         # group half edges depending on their endpoints
         half_edges = collections.defaultdict(list)
@@ -567,8 +875,8 @@ class OrientedMap:
 
         - ``directed``, ``subdivide`` -- options forwarded to :meth:`graph`
         - ``edge_labels``: boolean specifying whether to plot the labels of the edges.
-        - ``edge_colors``: dictionnary specifying the color to assign to each edge color.
-        - ``vertex_colors``: dictionnary specifying the color to assign to each vertex color.
+        - ``edge_colors``: dictionary specifying the color to assign to each edge color.
+        - ``vertex_colors``: dictionary specifying the color to assign to each vertex color.
         """
         G, em, r, edge_list = self.graph(directed=directed, subdivide=subdivide, root=root)
         pos = G.layout_planar(on_embedding=em, external_face=r)
@@ -663,7 +971,7 @@ class OrientedMap:
             sage: s = m.copy()
             sage: s == m
             True
-            sage: s.flip(0)
+            sage: s.reverse_orientation(0)
             sage: s == m
             False
 
@@ -672,7 +980,7 @@ class OrientedMap:
             True
 
             sage: t = m.copy(mutable=True)
-            sage: t.flip(0)
+            sage: t.reverse_orientation(0)
             sage: s == t
             True
 
@@ -836,7 +1144,7 @@ class OrientedMap:
             sage: m.next_in_face(1)
             Traceback (most recent call last):
             ...
-            ValueError: invalid half-edge (=1); the underlying edge is folded
+            ValueError: inactive half-edge (=1)
         """
         if check:
             h = self._check_half_edge(h)
@@ -1003,8 +1311,45 @@ class OrientedMap:
             return [[]]
         return perm_cycles(self._vp, True)
 
-    def vertex_profile(self):
+    def half_edge_to_vertex(self):
         r"""
+        Return an array whose element at index ``h`` is the index of the vertex
+        incident to the half-edge ``h``.
+
+        The indices are the ones of :meth:`vertices`: the entry at ``h`` is the
+        ``i`` for which ``h`` belongs to ``self.vertices()[i]``. Inactive
+        half-edges get the value ``-1``, and the array has one entry per
+        half-edge, so it is empty on a map without edges even though such a map
+        still has one vertex.
+
+        .. SEEALSO::
+
+            :meth:`vertices`, :meth:`half_edge_to_face`
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap("(0,1,2)(~0,3,4)(~1,10,~8)(~2,7,~5)(~3,5,6)(~4,15,~13)(~6,16,~15)(~7,8,9)(~9,~12,~17)(~10,11,12)(~11,13,14)(~14,~16,17)", "(0,4,~13,~11,~10,~1)(~0,2,~5,~3)(1,~8,~7,~2)(3,6,~15,~4)(5,7,9,~17,~16,~6)(8,10,12,~9)(11,14,17,~12)(13,15,16,~14)")
+            sage: m.half_edge_to_vertex()
+            array('i', [0, 1, 0, 2, 0, 3, 1, 4, 1, 5, 4, 3, 4, 6, 3, 7, 7, 2, 7, 8, 2, 9, 9, 10, 9, 8, 10, 5, 10, 11, 5, 6, 6, 11, 11, 8])
+
+        An example with inactive half-edges::
+
+            sage: m = OrientedMap(vp="(2,1,5)(~1,~2,~5)")
+            sage: m.half_edge_to_vertex()
+            array('i', [-1, -1, 0, 1, 0, 1, -1, -1, -1, -1, 0, 1])
+        """
+        return perm_dense_cycles(self._vp)
+
+    # TODO: to follow sage Graph convention, we may want to use
+    # def vertex_degree(self, h=None)
+    # def face_degree(self, h=None)
+    def vertex_profile(self, sort=False, reverse=True):
+        r"""
+        Return the vertex profile of this map.
+
+        The vertex profile is the list of vertex degrees.
+
         EXAMPLES::
 
             sage: from combisurf import OrientedMap
@@ -1013,8 +1358,16 @@ class OrientedMap:
             [2, 4]
             sage: OrientedMap("","").vertex_profile()
             [0]
+
+            sage: OrientedMap("(0,3)(~0,1,~3,~1)").vertex_profile(sort=True, reverse=True)
+            [4, 2]
+            sage: OrientedMap("(0,3)(~0,1,~3,~1)").vertex_profile(sort=True, reverse=False)
+            [2, 4]
         """
-        return [len(v) for v in self.vertices()]
+        profile = [len(v) for v in self.vertices()]
+        if sort:
+            profile.sort(reverse=reverse)
+        return profile
 
     def num_vertices(self):
         r"""
@@ -1055,7 +1408,37 @@ class OrientedMap:
             return [[]]
         return perm_cycles(self._fp, True)
 
-    def face_profile(self):
+    def half_edge_to_face(self):
+        r"""
+        Return an array whose element at index ``h`` is the index of the face
+        incident to the half-edge ``h``.
+
+        The indices are the ones of :meth:`faces`: the entry at ``h`` is the
+        ``i`` for which ``h`` belongs to ``self.faces()[i]``. Inactive
+        half-edges get the value ``-1``, and the array has one entry per
+        half-edge, so it is empty on a map without edges even though such a map
+        still has one face.
+
+        .. SEEALSO::
+
+            :meth:`faces`, :meth:`half_edge_to_vertex`
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap("(0,1,2)(~0,3,4)(~1,10,~8)(~2,7,~5)(~3,5,6)(~4,15,~13)(~6,16,~15)(~7,8,9)(~9,~12,~17)(~10,11,12)(~11,13,14)(~14,~16,17)", "(0,4,~13,~11,~10,~1)(~0,2,~5,~3)(1,~8,~7,~2)(3,6,~15,~4)(5,7,9,~17,~16,~6)(8,10,12,~9)(11,14,17,~12)(13,15,16,~14)")
+            sage: m.half_edge_to_face()
+            array('i', [0, 1, 2, 0, 1, 2, 3, 1, 0, 3, 4, 1, 3, 4, 4, 2, 5, 2, 4, 5, 5, 0, 6, 0, 5, 6, 7, 0, 6, 7, 7, 3, 7, 4, 6, 4])
+
+        An example with inactive half-edges::
+
+            sage: m = OrientedMap(vp="(2,1,5)(~1,~2,~5)")
+            sage: m.half_edge_to_face()
+            array('i', [-1, -1, 0, 1, 1, 2, -1, -1, -1, -1, 2, 0])
+        """
+        return perm_dense_cycles(self._fp)
+
+    def face_profile(self, sort=False, reverse=True):
         r"""
         Return the face degrees.
 
@@ -1067,8 +1450,21 @@ class OrientedMap:
             [6]
             sage: OrientedMap("").face_profile()
             [0]
+
+        The output is not sorted unless you set ``sort=True``:
+
+            sage: m = OrientedMap(fp="(0,1,2,~0,3)(~1,4,5)(~2,~3,~4,~5)")
+            sage: m.face_profile()
+            [5, 3, 4]
+            sage: m.face_profile(sort=True, reverse=False)
+            [3, 4, 5]
+            sage: m.face_profile(sort=True, reverse=True)
+            [5, 4, 3]
         """
-        return [len(f) for f in self.faces()]
+        profile = [len(f) for f in self.faces()]
+        if sort:
+            profile.sort(reverse=reverse)
+        return profile
 
     def num_faces(self):
         r"""
@@ -1227,9 +1623,9 @@ class OrientedMap:
             True
             sage: OrientedMap(fp="(0,1,2)(3,4,5)").is_connected()
             False
-            sage: OrientedMap(fp="(2,~3)(~2,4)").is_connected()
+            sage: OrientedMap(fp="(2,3)(~2,4)").is_connected()
             True
-            sage: OrientedMap(fp="(2,~3)(4,~4)").is_connected()
+            sage: OrientedMap(fp="(2,3)(4,~4)").is_connected()
             False
         """
         return perms_are_transitive((self._vp, self._fp))
@@ -1272,7 +1668,7 @@ class OrientedMap:
 
     def submap(self, edges, relabel=False, mutable=False, check=True):
         r"""
-        Return the submap of this constellation induced on ``edges``.
+        Return the submap of this map induced on ``edges``.
 
         EXAMPLES::
 
@@ -1326,7 +1722,7 @@ class OrientedMap:
                 else:
                     vp[h] = h_image
 
-        assert perm_check(vp)
+        perm_trim(vp)
         return OrientedMap(vp=vp, mutable=mutable, check=check)
 
     def connected_components_submaps(self, relabel=False, mutable=False):
@@ -1429,6 +1825,1078 @@ class OrientedMap:
             # TODO: implement something less costly
             return [cc.genus() for cc in self.connected_components_submaps(relabel=True)]
 
+    def _spanning_forest(self, cycles, h2c, roots, used, name):
+        r"""
+        Return a spanning forest of the cells ``cycles``, rooted at ``roots``.
+
+        This is the common core of the forest and the coforest of
+        :meth:`forest_coforest_decomposition`: run on the vertices it builds
+        the forest and run on the faces it builds the coforest.
+
+        INPUT:
+
+        - ``cycles`` -- the cells, as the list of their half-edges indexed by
+          cell number, that is the output of :meth:`vertices` or :meth:`faces`
+
+        - ``h2c`` -- the inverse map, sending a half-edge to the index of its
+          cell, that is the output of :meth:`half_edge_to_vertex` or
+          :meth:`half_edge_to_face`
+
+        - ``roots`` -- ``None`` or the cells the trees are rooted at. A tree
+          never leaves its connected component. When ``None`` the cells that no
+          tree has reached start a new one, which gives exactly one tree per
+          connected component.
+
+        - ``used`` -- an array of flags indexed by the edges, read to skip the
+          edges already taken and written for the ones this call takes
+
+        - ``name`` -- the name of the argument ``roots`` came from, used in the
+          error messages
+
+        OUTPUT: an array of the length of ``cycles`` whose entry is ``-1`` at a
+        root, the half-edge joining a cell to its parent at a cell some tree
+        reached, and ``-2`` at a cell no tree reached
+
+        This is exercised through :meth:`forest_coforest_decomposition`.
+        """
+        vp = self._vp
+        nc = len(cycles)
+        forest = array('i', [-2] * nc)
+
+        if roots is None:
+            todo = []
+        else:
+            # one pass: validate, mark the roots and collect them. Marking as
+            # we go makes forest[c] == -1 the test for a repeat, and reading
+            # ``roots`` only once lets it be any iterable.
+            todo = []
+            for c in roots:
+                if not isinstance(c, numbers.Integral):
+                    raise TypeError(f"invalid entry {c} of type {type(c).__name__} in {name}")
+                c = int(c)
+                if c < 0 or c >= nc:
+                    raise ValueError(f"{name} must consist of integers in range({nc}), got {c}")
+                if forest[c] == -1:
+                    raise ValueError(f"{name} lists {c} twice")
+                forest[c] = -1
+                todo.append(c)
+
+        c0 = 0
+        while True:
+            while todo:
+                c = todo.pop()
+                for h in cycles[c]:
+                    if used[h // 2]:
+                        continue
+                    # a folded edge is a loop: ep(h) is h, so the cell on the
+                    # other side is the one we come from and it never extends
+                    # the forest
+                    if vp[h ^ 1] == -1:
+                        continue
+                    h = h ^ 1
+                    cc = h2c[h]
+                    if forest[cc] == -2:
+                        forest[cc] = h
+                        used[h // 2] = 1
+                        todo.append(cc)
+            if roots is not None:
+                break
+            while c0 < nc and forest[c0] != -2:
+                c0 += 1
+            if c0 == nc:
+                break
+            forest[c0] = -1
+            todo.append(c0)
+
+        return forest
+
+    def forest_coforest_decomposition(self, root_vertices=None, root_faces=None):
+        r"""
+        Return a triple ``(forest, coforest, complementary_edges)`` with the
+        given roots.
+
+        This is the analogue of :meth:`tree_cotree_decomposition` with several
+        roots: the tree is replaced by a spanning forest with one tree per root
+        vertex and the cotree by a spanning coforest with one tree per root
+        face.
+
+        INPUT:
+
+        - ``root_vertices`` -- (default: ``None``) the vertices the trees of
+          the forest are rooted at. A tree never leaves its connected
+          component, so each component must contain one of them and a
+          ``ValueError`` is raised otherwise. When ``None`` the smallest
+          vertex index of each connected component is taken as its root, which
+          gives one tree per component.
+
+        - ``root_faces`` -- (default: ``None``) the faces the trees of the
+          coforest are rooted at, with the same convention
+
+        OUTPUT: a triple ``(forest, coforest, complementary_edges)`` of arrays
+        of integers, in the format of :meth:`tree_cotree_decomposition`
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(vp="(2,3,1,5,6,~5)(~1,4,~2,~6)(~3,7,~4,8)(~7,9,10,11,~9)(~8,~10,~11)")
+            sage: m.forest_coforest_decomposition((0,2,4), (1,))
+            (array('i', [-1, 8, -1, 20, -1]),
+             array('i', [2, -1, 7, 22]),
+             array('i', [2, 5, 6, 7, 8, 9]))
+
+        The empty map has one vertex and one face, both roots, and no edge::
+
+            sage: OrientedMap().forest_coforest_decomposition()
+            (array('i', [-1]), array('i', [-1]), array('i'))
+
+        Left to itself on a map that is not connected, it roots one tree per
+        component::
+
+            sage: m = OrientedMap(fp="(0,1,3)(~0,~1,~3)(2,4,5)(~2,~4,~5)")
+            sage: m.is_connected()
+            False
+            sage: m.connected_components()
+            [[0, 1, 3], [2, 4, 5]]
+            sage: forest, coforest, comp_edges = m.forest_coforest_decomposition()
+            sage: forest
+            array('i', [-1, -1])
+            sage: coforest
+            array('i', [-1, 1, -1, 5])
+
+        the root of each tree being the smallest index it contains::
+
+            sage: [v for v, x in enumerate(forest) if x == -1]
+            [0, 1]
+            sage: [f for f, x in enumerate(coforest) if x == -1]
+            [0, 2]
+
+        Given roots that miss a component, it says so rather than leaving a
+        vertex or a face out::
+
+            sage: m.forest_coforest_decomposition((0,), (0, 2))
+            Traceback (most recent call last):
+            ...
+            ValueError: root_vertices must contain a vertex of each connected component
+            sage: m.forest_coforest_decomposition((0, 1), (0,))
+            Traceback (most recent call last):
+            ...
+            ValueError: root_faces must contain a face of each connected component
+        """
+        used = array('i', [0] * (len(self._vp) // 2))
+
+        # the forest on the vertices, then the coforest the same way on the
+        # faces of the dual. The two share ``used``, so that the coforest only
+        # gets to pick among the edges the forest left.
+        forest = self._spanning_forest(self.vertices(), self.half_edge_to_vertex(),
+                                       root_vertices, used, "root_vertices")
+        coforest = self._spanning_forest(self.faces(), self.half_edge_to_face(),
+                                         root_faces, used, "root_faces")
+
+        # a vertex left at -2 was reached by no tree, that is its component
+        # holds no root vertex; likewise for the faces
+        if -2 in forest:
+            raise ValueError("root_vertices must contain a vertex of each connected component")
+        if -2 in coforest:
+            raise ValueError("root_faces must contain a face of each connected component")
+
+        return (forest, coforest, array('i', [e for e in self.edge_indices() if not used[e]]))
+
+    def tree_cotree_decomposition(self, root_vertex=0, root_face=0):
+        r"""
+        Return a tree cotree decomposition as a triple ``(tree, cotree, complementary_edges)``.
+
+        INPUT:
+
+        - ``root_vertex`` -- (default: ``0``) the vertex the tree is rooted at
+
+        - ``root_face`` -- (default: ``0``) the face the cotree is rooted at
+
+        OUTPUT: a triple ``(tree, cotree, complementary_edges)`` of arrays of
+        integers. The ``tree`` and ``cotree`` have length respectively the
+        number of vertices and the number of faces in the map. We describe
+        ``tree`` below and the ``cotree`` is similar.
+
+        - ``tree[root_vertex]`` is ``-1``
+        - for a non-root vertex ``v``, ``tree[v]`` is a half-edge adjacent to ``v`` and
+          going out from the root.
+
+        The last entry ``complementary_edges`` is the array of edge indices that
+        are neither part of the tree nor the cotree.
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(vp="(2,3,1,5,6,~5)(~1,4,~2,~6)(~3,~4)")
+            sage: tree, cotree, comp_edges = m.tree_cotree_decomposition()
+            sage: tree
+            array('i', [-1, 3, 7])
+            sage: cotree
+            array('i', [-1, 9, 4])
+            sage: comp_edges
+            array('i', [5, 6])
+
+        To obtain the edges used in the tree and cotree respectively, one can
+        do it as follows (and check that we indeed obtain a partition of
+        edges)::
+
+            sage: tree_edges = [h // 2 for h in tree if h != -1]
+            sage: tree_edges
+            [1, 3]
+            sage: cotree_edges = [h // 2 for h in cotree if h != -1]
+            sage: cotree_edges
+            [4, 2]
+
+        A single tree can not span a map that is not connected::
+
+            sage: m = OrientedMap(fp="(0,1,3)(~0,~1,~3)(2,4,5)(~2,~4,~5)")
+            sage: m.tree_cotree_decomposition()
+            Traceback (most recent call last):
+            ...
+            ValueError: a tree cotree decomposition requires a connected map
+            sage: m.forest_coforest_decomposition()[0]
+            array('i', [-1, -1])
+
+        .. SEEALSO::
+
+            :meth:`forest_coforest_decomposition`
+        """
+        if not self.is_connected():
+            raise ValueError("a tree cotree decomposition requires a connected map")
+
+        return self.forest_coforest_decomposition((root_vertex,), (root_face,))
+
+    def radial_map(self, mapping=False, mutable=False):
+        r"""
+        Return the radial map of this map.
+
+        The *radial map* of an oriented map is the bipartite quadrangulation
+        obtained by adding a vertex in the center of each face, joining this
+        added vertex to every corner in the face and removing the original
+        edges. The vertices of the radial map are in bijection with the union
+        of vertices and faces of the original map. It has as many quadrilateral
+        faces as edges in the original map.
+
+        The convention used for labelling is that the half-edge of the radial
+        map to the left of `h` in the original map is labelled `2h`. That way,
+        vertices of the radial map are either cycles of positively oriented
+        edges or cycles of negatively oriented edges. In particular, the
+        bipartition of vertices is visible on the labelling.
+
+        INPUT:
+
+        - ``mapping`` -- boolean (default: ``False``); whether to also return
+          the list of the images of the half-edges. The image of a half-edge is
+          the walk of length two it becomes in the radial map, and the image of
+          ``ep(h)`` is the reverse of the image of ``h``.
+
+        - ``mutable`` -- boolean (default: ``False``); whether the result is
+          mutable
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(vp="(0,1,~0,2)(~1,~2)")
+            sage: m.radial_map()
+            OrientedMap("(0,2,1,4)(~0,~2,~5,~1,~4,~3)(3,5)", "(0,~3,5,~2)(~0,4,~1,2)(1,~5,3,~4)")
+
+        An example with inactive half edges::
+
+            sage: m = OrientedMap(vp="(0,3,6,~3)(~0,1,~6,~1)")
+            sage: m.radial_map()
+            OrientedMap("(0,6,12,7)(~0,~3,~1,~7)(1,2,13,3)(~2,~13,~6,~12)", "(0,~7,12,~6)(~0,7,~1,3)(1,~3,13,~2)(2,~12,6,~13)")
+
+        With ``mapping``, the images of the half-edges are returned as well::
+
+            sage: m = OrientedMap(vp="(0,1,~0,2)(~1,~2)")
+            sage: radial, mor = m.radial_map(mapping=True)
+            sage: mor
+            [array('i', [0, 5]),
+             array('i', [4, 1]),
+             array('i', [4, 11]),
+             array('i', [10, 5]),
+             array('i', [8, 7]),
+             array('i', [6, 9])]
+            sage: all(list(mor[h ^^ 1]) == [mor[h][1] ^^ 1, mor[h][0] ^^ 1]
+            ....:     for h in m.half_edges())
+            True
+
+        Inactive half-edges have no image::
+
+            sage: m = OrientedMap(vp="(0,3,6,~3)(~0,1,~6,~1)")
+            sage: m.radial_map(mapping=True)[1]
+            [array('i', [0, 7]),
+             array('i', [6, 1]),
+             array('i', [4, 27]),
+             array('i', [26, 5]),
+             None,
+             None,
+             array('i', [12, 25]),
+             array('i', [24, 13]),
+             None,
+             None,
+             None,
+             None,
+             array('i', [24, 5]),
+             array('i', [4, 25])]
+
+        The result is immutable unless ``mutable`` is set::
+
+            sage: m = OrientedMap(vp="(0,1,~0,2)(~1,~2)")
+            sage: m.radial_map().is_mutable()
+            False
+            sage: m.radial_map(mutable=True).is_mutable()
+            True
+
+        Raises a ``NotImplementedError`` on maps with folded edge::
+
+            sage: OrientedMap("(0)").radial_map()
+            Traceback (most recent call last):
+            ...
+            NotImplementedError: radial_map is not implemented on a map with a folded edge
+        """
+        if self.has_folded_edge():
+            raise NotImplementedError("radial_map is not implemented on a map with a folded edge")
+        n = len(self._vp)
+        rvp = array('i', [-1] * (2 * n))
+        rfp = array('i', [-1] * (2 * n))
+        for h in range(n):
+            if self._vp[h] == -1:
+                continue
+            rvp[2 * h] = 2 * self._vp[h]
+            rvp[2 * h + 1] = 2 * self._fp[h] + 1
+            rfp[2 * self._fp[h]] = 2 * h + 1
+            rfp[2 * (h ^ 1) + 1] = 2 * self._fp[h]
+        radial = OrientedMap(vp=rvp, fp=rfp, mutable=mutable)
+
+        if not mapping:
+            return radial
+
+        mor = [None] * n
+        for e in range(n // 2):
+            h = 2 * e
+            if self._vp[h] == -1:
+                continue
+            mor[h] = array('i', [2 * h, 2 * self._fp[h] + 1])
+            mor[h + 1] = array('i', [2 * self._fp[h], 2 * h + 1])
+        return radial, mor
+
+    def reduced_map(self, forest=None, coforest=None, relabel=False, mapping=False, mutable=False, check=True):
+        r"""
+        Return the map obtained by contracting ``forest`` and deleting ``coforest``.
+
+        The vertices of the result are the trees of ``forest`` and its faces
+        are the trees of ``coforest``. Its edges are the complementary edges,
+        which keep their labels unless ``relabel`` is set. If the pair
+        (``forest``, ``coforest``) is a tree-cotree decomposition then the
+        resulting map has a single vertex and a single face.
+
+        INPUT:
+
+        - ``forest``, ``coforest`` -- (default: ``None``) the half-edges of the
+          edges to contract and to delete, in the format returned by
+          :meth:`forest_coforest_decomposition`; entries equal to ``-1`` are
+          ignored. When both are ``None`` a decomposition is computed. Listing
+          the same edge twice raises a ``ValueError``.
+
+        - ``relabel`` -- boolean (default: ``False``); whether to relabel the
+          result on ``0, 1, ..., 2 * ne - 1`` so that it has no inactive
+          half-edge. Contracting and deleting never renumber, so without this
+          the labels of the complementary edges are kept and are sparse. The
+          relabelling goes edge by edge, in increasing order, and preserves
+          the parity of each half-edge inside its edge.
+
+        - ``mapping`` -- boolean (default: ``False``); whether to also return
+          the projection, a list indexed by the half-edges of this map giving
+          for each of them the walk it becomes in the result, as an array of
+          half-edges of the result (``None`` for inactive half-edges). A
+          complementary half-edge is sent to itself, a half-edge of a
+          contracted edge to the empty walk and a half-edge of a deleted edge
+          to a walk homotopic to it, see below. The walk of ``ep(h)`` is the
+          reverse of the walk of ``h``.
+
+        - ``mutable`` -- boolean (default: ``False``); whether the result is
+          mutable
+
+        - ``check`` -- boolean (default: ``True``); whether to check that the
+          half-edges of ``forest`` and ``coforest`` are ones of this map, that
+          neither contains a cycle, and to check the map built. Listing the
+          same edge twice is reported whatever its value.
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap("(0,5,~4,7,4,~5)(~0,~1,~2,3,2,~6)(1,~3,~7,6)")
+            sage: m
+            OrientedMap("(0,5,~4,7,4,~5)(~0,~1,~2,3,2,~6)(1,~3,~7,6)", "(0,~6,~7,~4,7,~3,~2,3,1,~0,~5)(~1,6,2)(4,5)")
+            sage: print(m.genus(), m.num_vertices(), m.num_faces())
+            2 3 3
+
+            sage: r = m.reduced_map()
+            sage: r
+            OrientedMap("(1,~3,~5,~1,~2,3,2,5)", "(1,~5,2,~1,5,~3,~2,3)")
+            sage: print(r.genus(), r.num_vertices(), r.num_faces())
+            2 1 1
+
+        With a forest and a coforest that are not spanning, the result has one
+        vertex per tree of the forest and one face per tree of the coforest::
+
+            sage: f, c, _ = m.forest_coforest_decomposition(root_vertices=[0, 2], root_faces=[1])
+            sage: r = m.reduced_map(forest=f, coforest=c)
+            sage: print(r.genus(), r.num_vertices(), r.num_faces())
+            2 2 1
+
+        The labels of the complementary edges are kept, and ``relabel`` makes
+        them consecutive::
+
+            sage: f, c, comp = m.forest_coforest_decomposition()
+            sage: comp
+            array('i', [1, 2, 3, 5])
+            sage: m.reduced_map(f, c)
+            OrientedMap("(1,~3,~5,~1,~2,3,2,5)", "(1,~5,2,~1,5,~3,~2,3)")
+            sage: m.reduced_map(f, c, relabel=True)
+            OrientedMap("(0,~2,~3,~0,~1,2,1,3)", "(0,~3,1,~0,3,~2,~1,2)")
+
+        With ``mapping``, the projection is returned as well. A half-edge of a
+        deleted edge lies on the boundary of a disk, made of the faces of the
+        coforest beyond it, and its walk goes around the other side of that
+        disk::
+
+            sage: r, proj = m.reduced_map(f, c, mapping=True)
+            sage: proj
+            [array('i'),
+             array('i'),
+             array('i', [2]),
+             array('i', [3]),
+             array('i', [4]),
+             array('i', [5]),
+             array('i', [6]),
+             array('i', [7]),
+             array('i', [11]),
+             array('i', [10]),
+             array('i', [10]),
+             array('i', [11]),
+             array('i', [2, 5]),
+             array('i', [4, 3]),
+             array('i'),
+             array('i')]
+            sage: all(list(proj[h ^^ 1]) == [r._ep(x) for x in reversed(proj[h])]
+            ....:     for h in m.half_edges())
+            True
+
+        The radial map of the reduced map is the quad system of :meth:`quad_system`
+        for the same forest and coforest. The isomorphism between them can be
+        read on the projections: a complementary half-edge ``h`` becomes the
+        walk ``proj[h]`` of length two in the quad system and the walk of
+        ``h`` in the radial map of the reduced map, which gives the image of
+        the half-edges of these walks::
+
+            sage: rad_map, rad = r.radial_map(mapping=True)
+            sage: q, qproj = m.quad_system(f, c, mapping=True)
+            sage: p = {}
+            sage: for e in comp:
+            ....:     for h in (2 * e, 2 * e + 1):
+            ....:         a, b = rad[h]
+            ....:         p[a], p[b] = qproj[h]
+
+        These walks need not go through every edge of the radial map, as the
+        walk of ``h`` runs through the corners of ``h`` and of
+        ``next_in_face(h)``, which the walks of other edges may use as well.
+        But the map being connected, the relabelling extends uniquely along the
+        face permutation and the edge permutation. It is consistent with the
+        value read on the walks and conjugates the face permutations::
+
+            sage: len(p), rad_map.num_half_edges()
+            (14, 16)
+            sage: rfp = rad_map.face_permutation()
+            sage: qfp = q.face_permutation()
+            sage: todo = list(p)
+            sage: while todo:
+            ....:     x = todo.pop()
+            ....:     for y, z in ((x ^^ 1, p[x] ^^ 1), (rfp[x], qfp[p[x]])):
+            ....:         if y not in p:
+            ....:             p[y] = z
+            ....:             todo.append(y)
+            ....:         elif p[y] != z:
+            ....:             raise AssertionError
+            sage: len(p) == q.num_half_edges()
+            True
+            sage: all(qfp[p[x]] == p[rfp[x]] for x in rad_map.half_edges())
+            True
+
+        The relabelling also matches the projections on the contracted edges,
+        that both send to the empty walk. On the deleted edges the two
+        projections are homotopic walks but differ in general, the quad
+        system keeping a walk of length two where the reduced map has to go
+        around a disk::
+
+            sage: deleted = [h // 2 for h in c if h != -1]
+            sage: all([p[x] for y in proj[h] for x in rad[y]] == list(qproj[h])
+            ....:     for h in m.half_edges() if h // 2 not in deleted)
+            True
+            sage: [(proj[2 * e], qproj[2 * e]) for e in deleted]
+            [(array('i', [2, 5]), array('i', [20, 9])),
+             (array('i', [11]), array('i', [28, 21]))]
+
+        On a sphere the reduced map is empty::
+
+            sage: m = OrientedMap("(0,1,2)(~0,~2,~1)")
+            sage: m.genus()
+            0
+            sage: m.reduced_map(mapping=True)
+            (OrientedMap("", ""),
+             [array('i'), array('i'), array('i'), array('i'), array('i'), array('i')])
+
+        Folded edges are allowed, but may be neither contracted nor deleted::
+
+            sage: m = OrientedMap(vp="(0,2,~2,4)(~4)")
+            sage: m.reduced_map(mapping=True)
+            (OrientedMap("(0)", "(0)"),
+             [array('i', [0]),
+              None,
+              None,
+              None,
+              array('i'),
+              array('i'),
+              None,
+              None,
+              array('i'),
+              array('i')])
+
+        TESTS::
+
+            sage: m = OrientedMap("(0,5,~4,7,4,~5)(~0,~1,~2,3,2,~6)(1,~3,~7,6)")
+            sage: f, c, _ = m.forest_coforest_decomposition()
+            sage: m.reduced_map(f, None)
+            Traceback (most recent call last):
+            ...
+            ValueError: forest and coforest must be given together
+            sage: m.reduced_map(f, [2, 12])
+            Traceback (most recent call last):
+            ...
+            ValueError: coforest contains a cycle
+            sage: m.reduced_map([1, 15, 5], c)
+            Traceback (most recent call last):
+            ...
+            ValueError: forest contains a cycle
+            sage: m.reduced_map(f, [1, 12])
+            Traceback (most recent call last):
+            ...
+            ValueError: the edge of the half-edge 1 is listed twice
+
+        .. SEEALSO::
+
+            :meth:`forest_coforest_decomposition`, :meth:`quad_system`,
+            :meth:`radial_map`, :meth:`contract_edge`, :meth:`delete_edge`
+
+        ALGORITHM:
+
+        The face permutation of the result is obtained by following, from each
+        complementary half-edge, the face permutation composed with the
+        involution that exchanges the two half-edges of each deleted edge,
+        until the next complementary half-edge. Each half-edge is visited once.
+
+        For the projection, the faces are processed children first in the
+        coforest, so that the walk of a deleted half-edge is obtained by
+        concatenating the walks already computed on the boundary of its face.
+        The cost is linear in the size of the output.
+        """
+        if forest is None and coforest is None:
+            forest, coforest, _ = self.forest_coforest_decomposition()
+        elif forest is None or coforest is None:
+            raise ValueError("forest and coforest must be given together")
+
+        vp = self._vp
+        fp = self._fp
+        n = len(vp)
+
+        # kind[e] is 0 for an edge that stays, 1 for a contracted edge and 2
+        # for a deleted one
+        kind = array('i', [0] * (n // 2))
+        contracted = []
+        deleted = []
+        for k, edges, listed in ((1, forest, contracted), (2, coforest, deleted)):
+            for h in edges:
+                if h == -1:
+                    continue
+                if check:
+                    h = self._check_half_edge(h)
+                if kind[h // 2]:
+                    raise ValueError(f"the edge of the half-edge {h} is listed twice")
+                if vp[h ^ 1] == -1:
+                    raise ValueError(f"the half-edge {h} is folded")
+                kind[h // 2] = k
+                listed.append(h)
+
+        if check:
+            # a contracted cycle or a deleted cocycle would not give a map of
+            # the same surface; union-find on the vertices, then on the faces
+            for h2c, listed, name in ((self.half_edge_to_vertex(), contracted, "forest"),
+                                      (self.half_edge_to_face(), deleted, "coforest")):
+                root = list(range(max(h2c, default=-1) + 1))
+                for h in listed:
+                    u = h2c[h]
+                    while root[u] != u:
+                        root[u] = u = root[root[u]]
+                    v = h2c[h ^ 1]
+                    while root[v] != v:
+                        root[v] = v = root[root[v]]
+                    if u == v:
+                        raise ValueError(f"{name} contains a cycle")
+                    root[u] = v
+
+        # contracting an edge removes its two half-edges from their faces and
+        # deleting it glues the face of each half-edge to that of the other.
+        # So the next half-edge in the face of the reduced map is reached by
+        # skipping the contracted half-edges and crossing the deleted ones.
+        # That is following fp composed with the involution swapping the two
+        # half-edges of each deleted edge, a permutation whose orbit from a
+        # kept half-edge gets to the next kept one, and each skipped half-edge
+        # is visited once overall.
+        rfp = array('i', [-1] * n)
+        for h in range(n):
+            if vp[h] == -1 or kind[h // 2]:
+                continue
+            y = fp[h]
+            while kind[y // 2]:
+                y = fp[y] if kind[y // 2] == 1 else fp[y ^ 1]
+            rfp[h] = y
+
+        relabelling = None
+        if relabel:
+            relabelling = array('i', [-1] * n)
+            ne = 0
+            for e in range(n // 2):
+                if vp[2 * e] != -1 and not kind[e]:
+                    relabelling[2 * e] = 2 * ne
+                    relabelling[2 * e + 1] = 2 * ne + 1
+                    ne += 1
+            fp_new = array('i', [-1] * (2 * ne))
+            for h in range(n):
+                if rfp[h] != -1:
+                    fp_new[relabelling[h]] = relabelling[rfp[h]]
+            rfp = fp_new
+        else:
+            perm_trim(rfp)
+        reduced = OrientedMap(fp=rfp, mutable=mutable, check=check)
+
+        if not mapping:
+            return reduced
+
+        # A deleted half-edge c on the face g has its reverse on the parent
+        # face of g, that is it lies on the child side of its edge. Pushing c
+        # across the disk made of g and its descendants in the coforest gives
+        # the walk of ep(c): the boundary of g read after c, in which a deleted
+        # half-edge is itself replaced by the walk around its child. Filling
+        # in the walks children first makes the whole of it linear in the
+        # size of the output.
+        h2f = self.half_edge_to_face()
+        nf = max(h2f, default=-1) + 1
+        child_edge = array('i', [-1] * nf)
+        num_children = array('i', [0] * nf)
+        for c in deleted:
+            g = h2f[c]
+            if child_edge[g] != -1:
+                raise ValueError(f"the face of the half-edge {c} is the child of two edges of coforest")
+            child_edge[g] = c
+            num_children[h2f[c ^ 1]] += 1
+        order = [g for g in range(nf) if child_edge[g] != -1 and not num_children[g]]
+        i = 0
+        while i < len(order):
+            p = h2f[child_edge[order[i]] ^ 1]
+            i += 1
+            num_children[p] -= 1
+            if not num_children[p] and child_edge[p] != -1:
+                order.append(p)
+        if len(order) != len(deleted):
+            raise ValueError("coforest contains a cycle")
+
+        proj = [None] * n
+        for h in range(n):
+            if vp[h] != -1 and kind[h // 2] != 2:
+                proj[h] = array('i', [] if kind[h // 2] else [h])
+        walk = [None] * nf
+        for g in order:
+            c = child_edge[g]
+            w = array('i')
+            y = fp[c]
+            while y != c:
+                k = kind[y // 2]
+                if k == 0:
+                    w.append(y)
+                elif k == 2:
+                    w.extend(walk[h2f[y ^ 1]])
+                y = fp[y]
+            walk[g] = w
+            proj[c ^ 1] = w
+            proj[c] = array('i', [self._ep(x) for x in reversed(w)])
+
+        if relabelling is not None:
+            proj = [None if p is None else array('i', [relabelling[x] for x in p]) for p in proj]
+
+        return reduced, proj
+
+    def quad_system(self, forest=None, coforest=None, relabel=False, mapping=False, mutable=False, check=True):
+        r"""
+        Return the quad system of this map for the given forest and coforest.
+
+        The quad system is obtained from the radial map by contracting the
+        edges of ``forest`` and deleting the edges of ``coforest``, each of
+        which amounts to folding the two corners of the corresponding
+        quadrilateral, see :meth:`fold_corner`. When ``forest`` and
+        ``coforest`` are spanning, the result is a quadrangulation of the same
+        surface with two vertices of degree `4g`, `4g` edges and `2g`
+        quadrilateral faces.
+
+        INPUT:
+
+        - ``forest``, ``coforest`` -- (default: ``None``) the half-edges of the
+          edges to contract and to delete, in the format returned by
+          :meth:`forest_coforest_decomposition`; entries equal to ``-1`` are
+          ignored. When both are ``None`` a decomposition is computed. Listing
+          the same edge twice raises a ``ValueError``.
+
+        - ``relabel`` -- boolean (default: ``False``); whether to relabel the
+          result on ``0, 1, ..., 2 * ne - 1`` so that it has no inactive
+          half-edge. Folding never renumbers, so without this the labels of the
+          radial map are kept and are sparse. The relabelling goes edge by edge
+          and preserves the parity of each half-edge inside its edge, so that
+          the bipartition of the vertices stays visible on the labels.
+
+        - ``mapping`` -- boolean (default: ``False``); whether to also return
+          the projection, a list indexed by the half-edges of this map giving
+          for each of them the walk of length zero or two it becomes in the
+          quad system
+
+        - ``mutable`` -- boolean (default: ``False``); whether the result is
+          mutable
+
+        - ``check`` -- boolean (default: ``True``); whether to check that the
+          half-edges of ``forest`` and ``coforest`` are ones of this map, and
+          whether to check the map built when ``relabel`` is set. Listing the
+          same edge twice is reported whatever its value, being caught by the
+          bookkeeping rather than by a check.
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(vp=[[0, 2, 4, 6], [5, 8, 10, 12], [3, 11, 13, 7, 1, 9]])
+            sage: m.genus()
+            2
+            sage: q = m.quad_system()
+            sage: q.num_vertices(), q.num_edges(), q.num_faces()
+            (2, 8, 4)
+            sage: q.vertex_profile()
+            [8, 8]
+            sage: q.face_profile()
+            [4, 4, 4, 4]
+
+        The projection is the mapping of :meth:`radial_map` followed by the
+        folds. It sends a half-edge to a walk of length zero or two, the
+        length being zero exactly when the folds identify the two half-edges
+        of its image in the radial map. That is always the case for a
+        half-edge of a contracted edge and for a half-edge of a monogon face,
+        and it happens for some half-edges of deleted edges as well. The walk
+        of ``ep(h)`` is the reverse of the walk of ``h``::
+
+            sage: q, proj = m.quad_system(mapping=True)
+            sage: sorted(set(len(p) for p in proj if p is not None))
+            [0, 2]
+            sage: all(list(proj[h ^^ 1]) == [proj[h][1] ^^ 1, proj[h][0] ^^ 1]
+            ....:     for h in m.half_edges() if proj[h])
+            True
+
+        A half-edge of a deleted edge may have empty image too::
+
+            sage: mm = OrientedMap("(0,~2,4,~1,~0,3)(1,~4)(2,~3)", "(0,~1,~4,~2,~3,~0,3,2)(1,4)")
+            sage: forest, coforest, _ = mm.forest_coforest_decomposition()
+            sage: [h // 2 for h in coforest if h != -1]
+            [1]
+            sage: q, proj = mm.quad_system(forest, coforest, mapping=True)
+            sage: proj[2], proj[3]
+            (array('i'), array('i'))
+
+        Folding never renumbers, so the labels of the radial map are kept and
+        are sparse; ``relabel`` compacts them, the projection included::
+
+            sage: list(m.quad_system().half_edges())
+            [0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 20, 21, 22, 23, 26, 27]
+            sage: list(m.quad_system(relabel=True).half_edges())
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+            sage: q, proj = m.quad_system(relabel=True, mapping=True)
+            sage: all(x in list(q.half_edges()) for p in proj for x in p)
+            True
+
+        .. SEEALSO::
+
+            :meth:`radial_map`, :meth:`fold_corner`,
+            :meth:`forest_coforest_decomposition`
+
+        ALGORITHM:
+
+        The folds are performed on a copy of the radial map, in which the edge
+        ``e`` of this map is a quadrilateral face whose four sides alternate
+        parity, the parity of a half-edge of the radial map being the side of
+        the bipartition its tail belongs to. Contracting ``e`` folds the two
+        even sides of that quadrilateral and deleting ``e`` folds the two odd
+        ones.
+
+        Folding relabels: :meth:`fold_corner` at ``a`` reads ``b = fp[a]`` and
+        makes ``b`` take over the position of ``a ^ 1``. So the sides computed
+        on the initial radial map may be dead by the time they are needed. To
+        avoid resolving names on the fly we keep, for each edge ``e``, one live
+        half-edge ``handle[e]`` lying on its quadrilateral together with the
+        inverse map ``owner``. The four sides are then recovered in constant
+        time by walking the face of the handle, and the two of the wanted
+        parity can both be read before folding, since two half-edges of equal
+        parity are never opposite to each other. A handle dies only as the
+        ``a`` or the ``a ^ 1`` of a fold: in the first case its quadrilateral
+        is the one being collapsed, that is the edge currently processed, and
+        in the second case ``b`` is its replacement.
+
+        The projection, on the other hand, is only read once every fold has
+        been performed. The dying half-edges are linked to the ones they are
+        identified with and a single pass with path compression resolves the
+        whole forest of links at the end, so that the method is linear.
+        """
+        if self.has_folded_edge():
+            raise NotImplementedError("quad_system is not implemented on a map with a folded edge")
+
+        if forest is None and coforest is None:
+            forest, coforest, _ = self.forest_coforest_decomposition()
+        elif forest is None or coforest is None:
+            raise ValueError("forest and coforest must be given together")
+
+        vp = self._vp
+        n = len(vp)
+
+        quad = self.radial_map(mapping=mapping, mutable=True)
+        if mapping:
+            quad, mor = quad
+        qfp = quad.face_permutation(copy=False)
+
+        # handle[e] is a live half-edge of quad lying on the quadrilateral of
+        # the edge e of this map and owner is its inverse; this is what keeps
+        # track of where each quadrilateral went as folding relabels half-edges
+        handle = array('i', [-1] * (n // 2))
+        owner = array('i', [-1] * (2 * n))
+        for e in range(n // 2):
+            if vp[2 * e] != -1:
+                handle[e] = 4 * e + 1
+                owner[4 * e + 1] = e
+
+        # the half-edges of the radial map that die get linked to the ones they
+        # are identified with; only the projection needs them
+        link = array('i', [-1] * (2 * n)) if mapping else None
+
+        for parity, edges in ((0, forest), (1, coforest)):
+            for h in edges:
+                if h == -1:
+                    continue
+                if check:
+                    h = self._check_half_edge(h)
+                x = handle[h // 2]
+                if x == -1:
+                    raise ValueError(f"the edge of the half-edge {h} is listed twice")
+                # the handle is dropped before folding: the two fold arguments
+                # are all that is needed from this quadrilateral, and a handle
+                # left behind would turn into a stale owner entry that a later
+                # fold could use to overwrite a live one
+                handle[h // 2] = owner[x] = -1
+
+                # the four sides alternate parity; contracting folds the two
+                # even ones and deleting the two odd ones. Two half-edges of
+                # equal parity are never opposite, so the first fold does not
+                # invalidate the second argument.
+                a0 = a1 = -1
+                for _ in range(4):
+                    if x & 1 == parity:
+                        if a0 == -1:
+                            a0 = x
+                        else:
+                            a1 = x
+                    x = qfp[x]
+
+                # the checks of fold_corner cannot fire here, so skip them:
+                # quad is mutable, a is live, and no neighbour ever lies on a
+                # folded edge. Every face of the radial map has degree four and
+                # a fold takes two from a face, so no face ever reaches degree
+                # one and the monogon branch, the only one that folds an edge
+                # onto itself, is never taken.
+                for a in (a0, a1):
+                    b = qfp[a]
+                    quad.fold_corner(a, check=0)
+                    if b == a ^ 1:
+                        # the edge of a bounded its face on both sides and got
+                        # pruned, so nothing survives it and there is nothing
+                        # to link. This ends the last quadrilateral of a map of
+                        # genus zero.
+                        owner[a] = owner[a ^ 1] = -1
+                        continue
+                    # b takes over the position of a ^ 1, hence lies on the
+                    # same face
+                    f = owner[a ^ 1]
+                    if f != -1:
+                        handle[f] = b
+                        owner[b] = f
+                    owner[a] = owner[a ^ 1] = -1
+                    if mapping:
+                        link[a] = b ^ 1
+                        link[a ^ 1] = b
+
+        if mapping:
+            # every link is final here, so a single pass with path compression
+            # resolves them all, each slot being compressed at most once
+            stack = []
+            for x in range(2 * n):
+                if link[x] == -1:
+                    continue
+                y = x
+                while link[y] != -1:
+                    stack.append(y)
+                    y = link[y]
+                while stack:
+                    link[stack.pop()] = y
+
+        relabelling = None
+        if relabel:
+            qvp = quad.vertex_permutation(copy=False)
+            qfp = quad.face_permutation(copy=False)
+            nq = len(qvp)
+            relabelling = array('i', [-1] * nq)
+            ne = 0
+            for y in range(0, nq, 2):
+                if qvp[y] != -1:
+                    relabelling[y] = 2 * ne
+                    relabelling[y + 1] = 2 * ne + 1
+                    ne += 1
+            fp_new = array('i', [-1] * (2 * ne))
+            for y in range(nq):
+                if qfp[y] != -1:
+                    fp_new[relabelling[y]] = relabelling[qfp[y]]
+            quad = OrientedMap(fp=fp_new, mutable=True, check=check)
+
+        if not mutable:
+            quad.set_immutable()
+
+        if not mapping:
+            return quad
+
+        proj = []
+        for h in range(n):
+            if vp[h] == -1:
+                proj.append(None)
+                continue
+            a = mor[h][0]
+            b = mor[h][1]
+            if link[a] != -1:
+                a = link[a]
+            if link[b] != -1:
+                b = link[b]
+            if b == a ^ 1:
+                proj.append(array('i', []))
+            elif relabelling is None:
+                proj.append(array('i', [a, b]))
+            else:
+                proj.append(array('i', [relabelling[a], relabelling[b]]))
+        return quad, proj
+
+    def geometric_intersection(self, u, v=None, punctured_faces=False):
+        r"""
+        Return the geometric intersection between two multiwalks or the self-intersection
+        of a single one.
+
+        INPUT:
+
+        - ``u`` -- a multiwalk of closed walks, given in one of the following forms
+          (see the module documentation):
+
+          - a single walk ``w``
+          - a list of walks ``[w0, w1, ...]``
+          - a list of pairs (walk, multiplicity) ``[(w0, m0), (w1, m1), ...]``
+
+        - ``v`` -- (default ``None``) an optional multiwalk of closed walks, in one
+          of the same forms
+
+        - ``punctured_faces`` -- either a boolean (default ``False``) or a list of
+          face indices. If set to ``False`` or ``True`` then respectively no face or
+          all faces are considered as punctured. If a list of integers is provided,
+          then the faces corresponding to them are considered as punctured.
+
+        OUTPUT: integer. Either the self-intersection of ``u`` if ``v`` is not
+        provided or the geometric intersection between ``u`` and ``v``.
+
+        The self-intersection counts each crossing once, while the intersection
+        of ``u`` with itself counts it twice: for a closed curve ``c`` one has
+        `i(c, c) = 2 i(c)`.
+
+        EXAMPLES:
+
+        A sample of curves on a pair of pants::
+
+            sage: from combisurf import OrientedMap
+            sage: P = OrientedMap(fp="(0)(1)(~0,~1)")
+            sage: P.num_vertices(), P.num_faces()
+            (1, 3)
+            sage: w0 = [0, 3]
+            sage: w1 = [0, 2, 0, 0, 2]
+            sage: w2 = [0, 2, 1, 2]
+            sage: P.geometric_intersection(w0, punctured_faces=True)
+            1
+            sage: P.geometric_intersection([w0], [w2], punctured_faces=True)
+            2
+            sage: P.geometric_intersection([(w0, 1), (w1, 3)], [(w2, 2)], punctured_faces=True)
+            28
+
+        The self-intersection against the intersection with itself::
+
+            sage: P.geometric_intersection(w1, punctured_faces=True)
+            2
+            sage: P.geometric_intersection(w1, w1, punctured_faces=True)
+            4
+
+        .. SEEALSO::
+
+            Each call builds a new
+            :class:`~combisurf.geometric_intersection.GeometricIntersectionPairing`,
+            which computes a reduced map. To compute many intersection numbers on
+            the same map, build the pairing once and call it instead, and to
+            compute all the intersection numbers among a fixed list of curves use
+            :meth:`~combisurf.geometric_intersection.GeometricIntersectionPairing.intersection_matrix`.
+        """
+        from combisurf.geometric_intersection import GeometricIntersectionPairing
+        return GeometricIntersectionPairing(self, punctured_faces)(u, v)
+
+    def geometric_intersection_matrix(self, wlist, punctured_faces=False):
+        r"""
+        Return the ``GeometricIntersectionMatrix`` of ``wlist``.
+
+        The :class:`~combisurf.geometric_intersection.GeometricIntersectionMatrix` is a
+        lazy object that can be queried to answer pairwise intersections among the curves
+        represented by the walks in ``wlist``. It is much faster than repeated calls
+        to :meth:`geometric_intersection`.
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: from combisurf.lyndon_word_family import cyclically_reduced_lyndon_words
+            sage: torus = OrientedMap(fp="(0,1,~0,~1)")
+            sage: I = torus.geometric_intersection_matrix(cyclically_reduced_lyndon_words(2, 1, 4, up_to_inverse=True), punctured_faces=True)
+            sage: I
+            GeometricIntersectionMatrix of 8 curves on OrientedMap("(0,1,~0,~1)", "(0,1,~0,~1)")
+            sage: print(I.row(3))
+            [1, 1, 2, 0, 3, 1, 3, 1]
+            sage: print(I.matrix())
+            [0 1 1 1 1 1 2 2]
+            [1 0 1 1 2 2 1 1]
+            [1 1 0 2 1 3 1 3]
+            [1 1 2 0 3 1 3 1]
+            [1 2 1 3 0 4 3 5]
+            [1 2 3 1 4 0 5 3]
+            [2 1 1 3 3 5 0 4]
+            [2 1 3 1 5 3 4 0]
+        """
+        from combisurf.geometric_intersection import GeometricIntersectionPairing
+        return GeometricIntersectionPairing(self, punctured_faces).matrix(wlist)
 
     #############
     # Mutations #
@@ -1481,6 +2949,249 @@ class OrientedMap:
 
         vp[h0], vp[h1] = vp[h1], vp[h0]
         fp[fp0_pre], fp[fp1_pre] = fp[fp1_pre], fp[fp0_pre]"""
+
+    def fold_corner(self, h, check=2):
+        r"""
+        Fold the half-edge ``h`` onto the next half-edge in its face.
+
+        This operation consists in merging the head of ``next_in_face(h)`` with
+        the tail of ``h``, which identifies ``h`` with ``ep(next_in_face(h))``
+        and ``ep(h)`` with ``next_in_face(h)``. Unless the face of ``h`` is a
+        monogon (see below), the resulting map has one edge less and the face
+        of ``h`` loses two from its degree. By convention it is the edge of
+        ``h`` that disappears.
+
+        That identification rule settles the two degenerate corners as well.
+        First, when ``next_in_face(h)`` is ``ep(h)``, both identifications read
+        ``h`` with ``h`` and nothing is glued: the edge is pruned (via a call
+        to :meth:`delete_edge`). Secondly, when ``next_in_face(h)`` is ``h``
+        itself, that is when the face of ``h`` is a monogon, ``h`` is
+        identified with ``ep(h)`` and the edge becomes a folded edge. This is
+        the one case in which the edge of ``h`` survives the fold.
+
+        Neither the edge of ``h`` nor that of ``next_in_face(h)`` may be
+        folded on entry: a ``NotImplementedError`` is raised when one of them
+        is. The edge of ``h`` may well become folded by the fold itself,
+        through the monogon case above.
+
+        INPUT:
+
+        - ``h`` -- a half-edge, the one whose edge is folded away
+
+        - ``check`` -- integer (default: ``2``); the level of checks to
+          perform. Level ``1`` checks that the map is mutable, that ``h`` is
+          one of its half-edges and that no folded edge is involved; level
+          ``0`` performs none of that and assumes the caller has done it. No
+          check is specific to level ``2`` here, which elsewhere in this class
+          guards the expensive ones, as in :meth:`genus` and :meth:`relabel`.
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+
+        The edge of ``h`` disappears and its face loses two from its degree::
+
+            sage: m = OrientedMap(fp="(0,1,~0,~1)", mutable=True)
+            sage: m.num_edges(), m.face_profile()
+            (2, [4])
+            sage: m.fold_corner(0)
+            sage: m
+            OrientedMap("(1)(~1)", "(1,~1)")
+            sage: m.num_edges(), m.face_profile()
+            (1, [2])
+
+        When ``next_in_face(h)`` is ``ep(h)``, that is when the head of ``h``
+        has degree one, the edge is pruned::
+
+            sage: m = OrientedMap("(0)(~0)", mutable=True)
+            sage: m
+            OrientedMap("(0)(~0)", "(0,~0)")
+            sage: m.fold_corner(0)
+            sage: m
+            OrientedMap("", "")
+
+        When the face of ``h`` is a monogon the edge is glued to itself and
+        stays on as a folded edge::
+
+            sage: m = OrientedMap("(0,~0)", mutable=True)
+            sage: m.face_profile()
+            [1, 1]
+            sage: m.fold_corner(0)
+            sage: m
+            OrientedMap("(0)", "(0)")
+            sage: m.num_folded_edges()
+            1
+
+        .. SEEALSO::
+
+            :meth:`fold_half_edge`, :meth:`delete_edge`
+        """
+        if check >= 1:
+            self._assert_mutable()
+            h = self._check_half_edge(h)
+
+        vp = self._vp
+        fp = self._fp
+
+        a = h
+        a1 = a ^ 1
+        b = fp[a]
+        b1 = b ^ 1
+        if check >= 1 and (vp[a1] == -1 or vp[b1] == -1):
+            raise NotImplementedError("fold_corner is not implemented when the edge of h "
+                                      "or that of next_in_face(h) is folded")
+        if b == a:
+            # the face of a is a monogon and the rule identifies a with ep(a),
+            # gluing the edge to itself rather than removing it
+            self.fold_half_edge(a, check=0)
+            return
+        if b == a1:
+            # a is a leaf half-edge: its head is a vertex of degree one and the
+            # corner is bounded by the edge of a on both sides. Folding it
+            # prunes that edge, which still takes two from the face of a.
+            self.delete_edge(a // 2, check=0)
+            return
+
+        # a and b leave the boundary of their face; a is identified with b1 and
+        # a1 with b, so that the edge of a disappears. Everything is read
+        # before anything is written.
+        pa = self._ep(vp[a])          # the position before a in its face
+        pa1 = self._ep(vp[a1])        # the position before a1 in its face
+        na1 = fp[a1]                  # the position after a1 in its face
+        nb = fp[b]                    # the position after b in its face
+
+        # b takes over the position of a1
+        val = nb if na1 == a else na1
+        if val == a1:
+            val = b
+        fp[b] = val
+        vp[val] = b ^ 1
+
+        # what came before a1 now comes before b
+        if pa1 != a and pa1 != a1 and pa1 != b:
+            fp[pa1] = b
+            vp[b] = self._ep(pa1)
+
+        # the face of a closes over the positions of a and b
+        if nb != a and pa != a and pa != a1:
+            val = b if nb == a1 else nb
+            fp[pa] = val
+            vp[val] = self._ep(pa)
+
+        vp[a] = vp[a1] = fp[a] = fp[a1] = -1
+
+        self._clear_trailing_edges()
+
+    def fold_half_edge(self, h, check=2):
+        r"""
+        Fold the half-edge ``h`` onto its reverse.
+
+        The half-edge ``h`` is identified with ``ep(h)`` so that the edge
+        becomes a folded edge, of which only ``2 * (h // 2)`` stays active.
+        The position of ``h`` disappears from its face, the surviving
+        half-edge takes over the position of ``ep(h)``, and the two ends of
+        the edge are merged.
+
+        The result depends on ``h`` and not only on its edge: folding ``h``
+        and folding ``ep(h)`` give different maps in general, which is why
+        this operation takes a half-edge where :meth:`contract_edge` and
+        :meth:`delete_edge` take an edge.
+
+        A ``ValueError`` is raised if the edge of ``h`` is already folded.
+
+        INPUT:
+
+        - ``h`` -- a half-edge, whose position in its face disappears
+
+        - ``check`` -- integer (default: ``2``); the level of checks to
+          perform. Level ``1`` checks that the map is mutable, that ``h`` is
+          one of its half-edges and that its edge is not already folded; level
+          ``0`` performs none of that and assumes the caller has done it. No
+          check is specific to level ``2`` here, which elsewhere in this class
+          guards the expensive ones, as in :meth:`genus` and :meth:`relabel`.
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+
+            sage: t = OrientedMap(vp="(0,1,2)(~0,~1,~2)", mutable=True)
+            sage: t.num_folded_edges()
+            0
+            sage: t.fold_half_edge(0)
+            sage: t
+            OrientedMap("(0,~1,~2,1,2)", "(0,2,~1,~2,1)")
+            sage: t.num_folded_edges()
+            1
+
+        Folding the other half-edge of the same edge gives a different map::
+
+            sage: t0 = OrientedMap(vp="(0,~0,1,~1)", mutable=True)
+            sage: t0.fold_half_edge(0)
+            sage: t0
+            OrientedMap("(0,1,~1)", "(0,~1)(1)")
+            sage: t1 = OrientedMap(vp="(0,~0,1,~1)", mutable=True)
+            sage: t1.fold_half_edge(1)
+            sage: t1
+            OrientedMap("(0)(1,~1)", "(0)(1)(~1)")
+
+        The two ends of the edge are merged, and the Euler characteristic is
+        preserved because a folded edge carries a vertex of its own::
+
+            sage: t.num_vertices()
+            1
+            sage: OrientedMap(vp="(0,1,2)(~0,~1,~2)").euler_characteristic()
+            0
+            sage: t.euler_characteristic()
+            0
+
+        .. SEEALSO::
+
+            :meth:`fold_corner`
+        """
+        if check >= 1:
+            self._assert_mutable()
+            h = self._check_half_edge(h)
+
+        vp = self._vp
+        fp = self._fp
+
+        if check >= 1 and vp[h ^ 1] == -1:
+            raise ValueError(f"the edge of the half-edge {h} is already folded")
+
+        s = h & ~1                    # survives, the even half-edge
+        d = h | 1                     # dies
+
+        # h leaves the boundary of its face and is identified with its reverse.
+        # Everything is read before anything is written. Note that the edge of
+        # s is folded in the result, so that ep(s) is s.
+        ph = self._ep(vp[h])          # the position before h in its face
+        ph1 = self._ep(vp[h ^ 1])     # the position before h ^ 1 in its face
+        nh = fp[h]                    # the position after h in its face
+        nh1 = fp[h ^ 1]               # the position after h ^ 1 in its face
+
+        # s takes over the position of h ^ 1
+        val = nh if nh1 == h else nh1
+        if val == d:
+            val = s
+        fp[s] = val
+        vp[val] = s
+
+        # what came before h ^ 1 now comes before s
+        if s == h and ph1 != h and ph1 != d:
+            fp[ph1] = s
+            vp[s] = self._ep(ph1)
+
+        # the face of h closes over the position of h
+        if ph != h and ph != d:
+            val = s if nh == d else nh
+            fp[ph] = val
+            # ep(s) is s in the result, but vp[d] is only cleared below, so
+            # _ep does not see the fold yet and ph == s is settled by hand
+            vp[val] = s if ph == s else self._ep(ph)
+
+        vp[d] = fp[d] = -1
+
+        self._clear_trailing_edges()
 
     def contract_edge(self, e, check=2):
         r"""
@@ -1640,11 +3351,7 @@ class OrientedMap:
 
             vp[h0] = vp[h1] = fp[h0] = fp[h1] = -1
 
-        while vp and vp[-2] == -1:
-            vp.pop()
-            vp.pop()
-            fp.pop()
-            fp.pop()
+        self._clear_trailing_edges()
 
     def delete_edge(self, e, check=2):
         r"""
@@ -1654,39 +3361,50 @@ class OrientedMap:
 
             sage: from combisurf import OrientedMap
 
+        In each of the examples below, the edge ``2`` is attached to the map
+
             sage: vp = "(0,1,~0,~1)"
             sage: fp = "(0,1,~0,~1)"
             sage: m = OrientedMap(vp, fp)
+            sage: m
+            OrientedMap("(0,1,~0,~1)", "(0,1,~0,~1)")
+
+        in a different configuration, and deleting it gives that map back::
 
             sage: vp20 = "(0,~2,2,1,~0,~1)"
             sage: fp20 = "(0,1,~0,~1,2)(~2)"
             sage: m = OrientedMap(vp20, fp20, mutable=True)
             sage: m.delete_edge(2)
             sage: m
+            OrientedMap("(0,1,~0,~1)", "(0,1,~0,~1)")
 
             sage: vp10 = "(0,2,1,~2,~0,~1)"
             sage: fp10 = "(0,~2)(~0,~1,2,1)"
             sage: m = OrientedMap(vp10, fp10, mutable=True)
             sage: m.delete_edge(2)
             sage: m
+            OrientedMap("(0,1,~0,~1)", "(0,1,~0,~1)")
 
             sage: vp30 = "(0,2,1,~0,~2,~1)"
             sage: fp30 = "(0,1,~2)(~0,~1,2)"
             sage: m = OrientedMap(vp30, fp30, mutable=True)
             sage: m.delete_edge(2)
             sage: m
+            OrientedMap("(0,1,~0,~1)", "(0,1,~0,~1)")
 
             sage: vp00 = "(0,~2,2,1,~0,~1)"
             sage: fp00 = "(0,1,~0,~1,2)(~2)"
             sage: m = OrientedMap(vp00, fp00, mutable=True)
             sage: m.delete_edge(2)
             sage: m
+            OrientedMap("(0,1,~0,~1)", "(0,1,~0,~1)")
 
             sage: vp22 = "(0,1,~2,2,~0,~1)"
             sage: fp22 = "(0,2,1,~0,~1)(~2)"
-            sage: m = OrientedMap(vp00, fp00, mutable=True)
+            sage: m = OrientedMap(vp22, fp22, mutable=True)
             sage: m.delete_edge(2)
             sage: m
+            OrientedMap("(0,1,~0,~1)", "(0,1,~0,~1)")
         """
         if check >= 1:
             self._assert_mutable()
@@ -1758,11 +3476,7 @@ class OrientedMap:
 
             vp[h0] = vp[h1] = fp[h0] = fp[h1] = -1
 
-        while vp and vp[-2] == -1:
-            vp.pop()
-            vp.pop()
-            fp.pop()
-            fp.pop()
+        self._clear_trailing_edges()
 
     def add_edge(self, h0=-1, h1=-1, e=None, check=2):
         r"""
@@ -1899,7 +3613,7 @@ class OrientedMap:
             sage: m = OrientedMap(fp="(0,1,~0,~1)", mutable=True)
             sage: m.insert_edge(0, 1)
             sage: m
-            OrientedMap("(0,1,2,~0,~1,~2)", "(0,2,~1)(~0,~2,1)")
+            OrientedMap("(0,1,~2)(~0,~1,2)", "(0,2,1,~0,~2,~1)")
 
             sage: G = OrientedMap(vp = [[0, 2], [1, 4], [3, 5]], mutable=True)
             sage: G_dual = G.dual()
@@ -2067,8 +3781,10 @@ class OrientedMap:
             sage: m =OrientedMap("(0,5,3,~3)(~0)", "(0,~0,~3,5)(3)", mutable=True)
             sage: m.relabel("(0,~0)")
             sage: m
+            OrientedMap("(0)(~0,5,3,~3)", "(0,~3,5,~0)(3)")
             sage: m.relabel("(0,1,~2)(~0,~1,2)")
             sage: m
+            OrientedMap("(1)(~1,5,3,~3)", "(1,~3,5,~1)(3)")
 
             sage: m.set_immutable()
             sage: m.relabel("(0,~1)")
@@ -2102,8 +3818,8 @@ class OrientedMap:
 
         self._vp = perm_conjugate(self._vp, p)
         self._fp = perm_conjugate(self._fp, p)
-        remove_trailing_minus_ones(self._vp)
-        remove_trailing_minus_ones(self._fp)
+
+        self._clear_trailing_edges()
 
     # TODO: should we make it possible to choose the triangulation? Right now
     # we just pick the dual to a path.
@@ -2148,7 +3864,7 @@ class OrientedMap:
             sage: m.triangulate(0)
             Traceback (most recent call last):
             ...
-            ValueError: immutable graph; make a mutable copy first
+            ValueError: immutable map; use a mutable copy instead
         """
         self._assert_mutable()
 
@@ -2171,635 +3887,1527 @@ class OrientedMap:
             i += 1
             j -= 1
 
-    # TODO: consider listing all quotients by looking at blocks under the monodromy group
-    def automorphism_quotient(self, mapping=False, mutable=False, check=True):
-        r"""
-        Return the quotient under the automorphism group.
-
-        EXAMPLES::
-
-            sage: from veerer import *
-
-        Veering triangulation example::
-
-            sage: vt = VeeringTriangulation("(0,1,2)(3,4,~0)(5,6,~1)(7,~2,8)(9,~3,~6)(10,~7,~4)(11,~5,12)(13,14,~8)(15,~9,16)(17,18,~10)(19,~17,~11)(20,~13,~12)(21,~14,~18)(22,~21,~15)(23,24,~16)(25,~23,~19)(26,~20,~25)(~26,~24,~22)", "RBBRBRBRRBRBBRBBRRBRRRBBRRB")
-            sage: len(vt.automorphisms())
-            2
-            sage: qvt = vt.automorphism_quotient()
-            sage: qvt
-            VeeringTriangulation("(0,1,2)(~0,3,4)(~1,5,6)(~2,8,7)(~3,~6,9)(~4,10,~7)(~5,12,11)(~8,13,~12)(~10,14,~11)", "RBBRBRBRRBRBBRR")
-            sage: (vt.stratum(), qvt.stratum())  # optional - surface_dynamics
-            (H_4(2^3), Q_1(1^3, -1^3))
-
-            sage: vt.automorphism_quotient(mapping=True)
-            (VeeringTriangulation("(0,1,2)(~0,3,4)(~1,5,6)(~2,8,7)(~3,~6,9)(~4,10,~7)(~5,12,11)(~8,13,~12)(~10,14,~11)", "RBBRBRBRRBRBBRR"),
-             array('i', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 18, 20, 21, 22, 23, 24, 25, 26, 26, 25, 24, 13, 12, 7, 6, 28, 28, 23, 22, 21, 20, 17, 16, 11, 10, 3, 2, 8, 9, 1, 0, 15, 14, 5, 4]))
-
-        Strebel graph example::
-
-            sage: sg = StrebelGraph("(0,~0,~1)(1,2,~2)")
-            sage: sg.automorphism_quotient()
-            StrebelGraph("(0,~0,1)")
-
-        TESTS::
-
-            sage: vt = VeeringTriangulation("(~0,1,2)(~1,3,4)(~2,5,6)(~3,7,8)(~4,~7,9)(~6,10,11)(~8,12,13)(~9,14,15)(~10,16,17)(~11,18,~17)(~12,19,~18)(~14,20,~16)(0:1)(~5:1)(~13:1)(~15:1)(~19:1)(~20:1)", "RBBBRRBRBBRRBRBRBBBRR")
-            sage: vt.automorphism_quotient()
-            VeeringTriangulation("(~0,1,2)(~1,3,4)(~2,5,6)(~3,7,8)(~4,~7,~6)(~8,9,10)(0:1)(~5:1)(~10:1)", "RBBBRRBRBBR")
-        """
-        return self.quotient(perms_orbits(self.automorphisms()), mapping, mutable, check)
-
-    def quotient(self, blocks, mapping=False, mutable=False, check=True):
-        if check:
-            if not all(blocks):
-                raise ValueError("each block must be non empty")
-            blocks = [[self._check_half_edge(h) for h in block] for block in blocks]
-            half_edges = set().union(*blocks)
-            if half_edges != set(self.half_edges()):
-                raise ValueError("invalid blocks")
-            for block in blocks:
-                for l in self._half_edges_data:
-                    if len(set(l[h] for h in block)) != 1:
-                        raise ValueError("block must be constant on half-edges data")
-                for l in self._edges_data:
-                    if len(set(l[h // 2] for h in block)) != 1:
-                        raise ValueError("block must be constant on edges data")
-
-        half_edge_to_block = [-1] * len(self._vp)
-        for i, block in enumerate(blocks):
-            for j in block:
-                half_edge_to_block[j] = i
-
-        if check:
-            for block in blocks:
-                if len(set(half_edge_to_block[self._vp[h]] for h in block)) != 1:
-                    raise ValueError("invalid blocks")
-                if len(set(half_edge_to_block[self._fp[h]] for h in block)) != 1:
-                    raise ValueError("invalid blocks")
-
-        ne = 0
-        block_relabelling = {-1: -1}
-        for e in range(len(self._vp) // 2):
-            i = half_edge_to_block[2 * e]
-            if i in block_relabelling:
-                continue
-            block_relabelling[i] = 2 * ne
-            if self._vp[2 * e + 1] != -1:
-                ii = half_edge_to_block[2 * e + 1]
-                if ii in block_relabelling:
-                    assert i == ii  # folding
-                else:
-                    block_relabelling[ii] = 2 * ne + 1
-            ne += 1
-
-        vp = array('i', [-1] * (2 * ne))
-        fp = array('i', [-1] * (2 * ne))
-        half_edges_data = [array('i', [0] * (2 * ne)) for _ in self._half_edges_data]
-        edges_data = [array('i', [0] * ne) for _ in self._edges_data]
-        for i, block in enumerate(blocks):
-            h = block[0]
-            ii = half_edge_to_block[self._vp[h]]
-            vp[block_relabelling[i]] = block_relabelling[ii]
-
-            ii = half_edge_to_block[self._fp[h]]
-            fp[block_relabelling[i]] = block_relabelling[ii]
-
-            for ldest, lsrc in zip(half_edges_data, self._half_edges_data):
-                ldest[block_relabelling[i]] = lsrc[h]
-            for ldest, lsrc in zip(edges_data, self._edges_data):
-                ldest[block_relabelling[i] // 2] = lsrc[h // 2]
-
-        quotient = self.from_permutations(vp, fp, half_edges_data, edges_data, mutable, check)
-        return (quotient, array('i', [block_relabelling[half_edge_to_block[h]] for h in range(len(self._vp))])) if mapping else quotient
-
     #################
     # Automorphisms #
     #################
 
-    def _relabelling_from(self, root):
+    def _decoration_data(self, half_edge_data=None, edge_data=None, vertex_data=None, face_data=None, check=True, kind="data"):
         r"""
-        When connected, return a canonical relabelling map obtained from walking
-        along the triangulation starting at ``root``.
+        Return the decorations as a tuple of half-edge arrays, in the order
+        ``half_edge_data``, ``edge_data``, ``vertex_data``, ``face_data``.
 
-        The returned relabelling array maps the current edge to the new
-        labelling.
+        ``half_edge_data`` is a half-edge array, or a tuple of half-edge
+        arrays (a tuple whose entries are all lists, tuples or arrays).
+        ``edge_data`` is indexed by edges and copied to both halves of each
+        edge. ``vertex_data`` and ``face_data`` are half-edge arrays constant
+        on the vertices and on the faces. With ``check=True``, the lengths
+        and the constancy are checked and a violation raises ``ValueError``.
+
+        The same conversion serves the ``*_classes`` keywords: ``kind`` is
+        ``"data"`` or ``"classes"``, the suffix of the keyword names used in
+        the error messages.
+
+        A list, a tuple or an array of integers (Python ``int``, Sage
+        ``Integer``, any object with an ``__index__`` method) in the range
+        of a C ``int`` is converted to an array of typecode ``'i'``, with
+        ``0`` on the inactive half-edges, by
+        :func:`combisurf.isomorphism._decoration_array`, which the
+        isomorphism module copies as it is; the exception is an array of
+        typecode ``'i'`` indexed by half-edges, returned unchanged, with
+        its values on the inactive half-edges. Any other decoration (with a
+        value outside the range of a C ``int``, for example) is returned as
+        it is, or spread to the half-edges as a list for ``edge_data``.
 
         EXAMPLES::
 
-            sage: from veerer import *
-            sage: from array import array
-
-        The torus example (6 symmetries)::
-
-            sage: fp = array('i', [2, 3, 5, 4, 1, 0])
-            sage: vp = array('i', [4, 5, 1, 0, 2, 3])
-            sage: T = Triangulation.from_permutations(vp, fp, (array('i', [0]*6),), mutable=True)
-            sage: T._relabelling_from(3)
-            array('i', [5, 4, 1, 0, 2, 3])
-
-            sage: p = T._relabelling_from(0)
-            sage: T.relabel(p)
-            sage: for i in range(6):
-            ....:     p = T._relabelling_from(i)
-            ....:     S = T.copy()
-            ....:     S.relabel(p)
-            ....:     assert S == T
-
-        The sphere example (3 symmetries)::
-
-            sage: fp = array('i', [2, -1, 4, -1, 0, -1])
-            sage: vp = array('i', [4, -1, 0, -1, 2, -1])
-            sage: T = Triangulation.from_permutations(vp, fp, (array('i', [0]*6),), mutable=True)
-            sage: T._relabelling_from(2)
-            array('i', [4, 5, 0, 1, 2, 3])
-            sage: p = T._relabelling_from(0)
-            sage: T.relabel(p)
-            sage: for i in range(3):
-            ....:     p = T._relabelling_from(2 * i)
-            ....:     S = T.copy()
-            ....:     S.relabel(p)
-            ....:     assert S == T
-
-        An example with no automorphism::
-
-            sage: T = Triangulation("(0,1,2)(3,4,5)(~0,~3,6)", mutable=True)
-            sage: p = T._relabelling_from(0)
-            sage: T.relabel(p)
-            sage: for i in T.half_edges():
-            ....:     if i == 0: continue
-            ....:     p = T._relabelling_from(i)
-            ....:     S = T.copy()
-            ....:     S.relabel(p)
-            ....:     S._check()
-            ....:     assert S != T
-        """
-        root = self._check_half_edge(root)
-        relabelling = array('i', [-1] * len(self._vp))
-        fp_new = array('i', [-1] * len(self._vp))
-        last = edge_relabelling_from(relabelling, fp_new, self._fp, len(self._vp), root, 0)
-        assert fp_new == perm_conjugate(self._fp, relabelling), (fp_new, perm_conjugate(self._fp, relabelling))
-        if last != len(self._vp):
-            raise ValueError("non-connected constellation")
-        return relabelling
-
-    def automorphisms(self):
-        r"""
-        Return the list of automorphisms of this constellation.
-
-        The output is a list of arrays that are permutations acting on the set
-        of half edges.
-
-        For triangulations with boundaries, we allow automorphism to permute
-        boundaries. Though, boundary edge have to be mapped on boundary edge.
-
-        EXAMPLES::
-
-            sage: from veerer import *
-
-        An example with 4 symmetries in genus 2::
-
-            sage: T = Triangulation("(0,~1,2)(~0,1,~3)(4,~5,3)(~4,6,~2)(7,~6,8)(~7,5,~9)(10,~11,9)(~10,11,~8)")
-            sage: A = T.automorphisms()
-            sage: len(A)
-            4
-
-        And the "sphere octagon" has 8::
-
-            sage: s  = "(0,8,~7)(1,9,~0)(2,10,~1)(3,11,~2)(4,12,~3)(5,13,~4)(6,14,~5)(7,15,~6)"
-            sage: len(Triangulation(s).automorphisms())
-            8
-
-        A veering triangulation with 4 symmetries in genus 2::
-
-            sage: fp = "(0,~1,2)(~0,1,~3)(4,~5,3)(~4,6,~2)(7,~6,8)(~7,5,~9)(10,~11,9)(~10,11,~8)"
-            sage: cols = "BRBBBRRBBBBR"
-            sage: V = VeeringTriangulation(fp, cols)
-            sage: A = V.automorphisms()
-            sage: len(A)
-            4
-
-        Examples with boundaries::
-
-            sage: t = Triangulation("(0,1,2)", boundary="(~0:1)(~1:1)(~2:1)")
-            sage: len(t.automorphisms())
-            3
-            sage: t = Triangulation("(0,1,2)", boundary="(~0:1,~1:1,~2:1)")
-            sage: len(t.automorphisms())
-            3
-            sage: t = Triangulation("(0,1,2)", boundary="(~0:1,~1:1,~2:2)")
-            sage: len(t.automorphisms())
-            1
-
-        Linear families::
-
-            sage: s = StrebelGraph("(0,3,7,~6,~2,1)(2,5,~4,~3,~1,~0)(4,8,~5)(6,~8,~7)")
-            sage: f = StrebelGraphLinearFamily(s, [(2, 0, 0, 0, 1, 0, 1, 0, 2), (0, 2, 0, 0, 0, 1, 0, 1, 2), (0, 0, 1, 1, 0, 0, 0, 0, 2)])
-            sage: len(s.automorphisms())
-            2
-            sage: len(f.automorphisms())
-            2
-
-        A non-connected example::
-
-            sage: t = Triangulation("(0,1,3)(2,4,~4)(~2,5,~5)(6,7,8)")
-            sage: len(t.automorphisms())
-            36
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(fp="(0,1)(~0,~1)")
+            sage: m._decoration_data(half_edge_data=[0r, 1r, 2r, 3r], edge_data=(8r, 9r))
+            (array('i', [0, 1, 2, 3]), array('i', [8, 8, 9, 9]))
+            sage: m._decoration_data(half_edge_data=([0, 1, 2, 3], (4, 5, 6, 7)), edge_data=[8, 9])
+            (array('i', [0, 1, 2, 3]), array('i', [4, 5, 6, 7]), array('i', [8, 8, 9, 9]))
+            sage: m._decoration_data(half_edge_data=(0, 1, 2, 3))
+            (array('i', [0, 1, 2, 3]),)
+            sage: m._decoration_data(face_data=[0, 1, 0, 1], kind="classes")
+            (array('i', [0, 1, 0, 1]),)
+            sage: m._decoration_data(half_edge_data=[0, 1, 2, 2**40])
+            ([0, 1, 2, 1099511627776],)
 
         TESTS::
 
-            sage: examples = []
-            sage: examples.append(Triangulation("(0,~1,2)(~0,1,~3)(4,~5,3)(~4,6,~2)(7,~6,8)(~7,5,~9)(10,~11,9)(~10,11,~8)"))
-            sage: examples.append(Triangulation("(0,8,~7)(1,9,~0)(2,10,~1)(3,11,~2)(4,12,~3)(5,13,~4)(6,14,~5)(7,15,~6)"))
-            sage: examples.append(Triangulation("(0,1,2)", boundary="(~0:1)(~1:1)(~2:1)"))
-            sage: examples.append(Triangulation("(0,1,3)(2,4,~4)(~2,5,~5)(6,7,8)"))
+            sage: m._decoration_data(edge_data=[0, 1, 2])
+            Traceback (most recent call last):
+            ...
+            ValueError: edge_data must have length 2
+            sage: m._decoration_data(half_edge_data=[0, 1, 2])
+            Traceback (most recent call last):
+            ...
+            ValueError: half_edge_data must have length 4
+            sage: m._decoration_data(vertex_data=[0, 0, 0, 1])
+            Traceback (most recent call last):
+            ...
+            ValueError: vertex_data must be constant on vertices
+            sage: m._decoration_data(face_data=[0, 0, 1, 1])
+            Traceback (most recent call last):
+            ...
+            ValueError: face_data must be constant on faces
+            sage: m._decoration_data(face_data=[0, 0, 1, 1], check=False)
+            (array('i', [0, 0, 1, 1]),)
 
-            sage: examples.append(StrebelGraph("(0,3,7,~6,~2,1)(2,5,~4,~3,~1,~0)(4,8,~5)(6,~8,~7)"))
-            sage: for G in examples:
-            ....:     H = G.copy(mutable=True)
-            ....:     for a in G.automorphisms():
-            ....:         assert H == G
-            ....:         H.relabel(a)
-            ....:         assert H == G, (G, H, a)
+        The values must be integers::
+
+            sage: m1 = OrientedMap(fp="(0,1,2)(~0,~2,~1)")
+            sage: m1.canonical_labelling(edge_data=[None, 1, 2])
+            Traceback (most recent call last):
+            ...
+            ValueError: edge_data must contain integers, got None
+            sage: m1.canonical_labelling(edge_data=['a', 'b', 'c'])
+            Traceback (most recent call last):
+            ...
+            ValueError: edge_data must contain integers, got 'a'
+            sage: m1.canonical_labelling(edge_data=[0.5r, 1, 2])
+            Traceback (most recent call last):
+            ...
+            ValueError: edge_data must contain integers, got 0.5
+            sage: m1.canonical_labelling(edge_data=[ZZ(0), True, 2])
+            array('i', [2, 3, 4, 5, 0, 1])
+            sage: m1.canonical_labelling(half_edge_data=((0,)*6,))
+            array('i', [0, 1, 2, 3, 4, 5])
+
+        The error messages name the ``*_classes`` keywords when those are
+        converted::
+
+            sage: m._decoration_data(half_edge_data=[0, 1, 2], kind="classes")
+            Traceback (most recent call last):
+            ...
+            ValueError: half_edge_classes must have length 4
+            sage: m._decoration_data(edge_data=[0, 1, 2], kind="classes")
+            Traceback (most recent call last):
+            ...
+            ValueError: edge_classes must have length 2
+            sage: m._decoration_data(face_data=[0, 0, 1, 1], kind="classes")
+            Traceback (most recent call last):
+            ...
+            ValueError: face_classes must be constant on faces
         """
-        best_relabellings = self.best_relabelling(return_all=True)[0]
-        p0 = perm_invert(best_relabellings[0])
-        return [perm_compose(p, p0) for p in best_relabellings]
-
-    def automorphism_gens(self):
-        return self.automorphisms()
-
-    def best_relabelling(self, return_all=False):
-        r"""
-        Return a pair ``(r, data)`` where ``r`` is a relabelling that
-        brings this constellation to the canonical one.
-
-        EXAMPLES::
-
-            sage: from veerer import Triangulation, VeeringTriangulation, StrebelGraph
-            sage: from veerer.permutation import perm_random_centralizer
-
-            sage: examples = []
-            sage: triangles = "(0,~1,2)(~0,1,~3)(4,~5,3)(~4,6,~2)(7,~6,8)(~7,5,~9)(10,~11,9)(~10,11,~8)"
-            sage: examples.append(Triangulation(triangles, mutable=True))
-            sage: examples.append(Triangulation("(0,1,3)(2,4,~4)(~2,5,~5)(6,7,8)", mutable=True))
-            sage: fp = "(0,~1,2)(~0,1,~3)(4,~5,3)(~4,6,~2)(7,~6,8)(~7,5,~9)(10,~11,9)(~10,11,~8)"
-            sage: cols = "BRBBBRRBBBBR"
-            sage: examples.append(VeeringTriangulation(fp, cols, mutable=True))
-            sage: fp = "(0,16,~15)(1,19,~18)(2,22,~21)(3,21,~20)(4,20,~19)(5,23,~22)(6,18,~17)(7,17,~16)(8,~1,~23)(9,~2,~8)(10,~3,~9)(11,~4,~10)(12,~5,~11)(13,~6,~12)(14,~7,~13)(15,~0,~14)"
-            sage: cols = "RRRRRRRRBBBBBBBBBBBBBBBB"
-            sage: examples.append(VeeringTriangulation(fp, cols, mutable=True))
-            sage: examples.append(StrebelGraph("(0,6,~5,~3,~1,4,~4,2,~2)(1)(3,~0)(5)(~6)", mutable=True))
-            sage: examples.append(StrebelGraph("(0,6,~5,~3,~1,4,~4:3,2,~2:3)(1:2)(3:2,~0)(5:2)(~6)", mutable=True))
-
-            sage: for G in examples:
-            ....:     print(G)
-            ....:     r, fp, half_edges_data, edges_data = G.best_relabelling()
-            ....:     for _ in range(10):
-            ....:         p = perm_random_centralizer(G.edge_permutation())
-            ....:         G.relabel(p)
-            ....:         r2, fp2, half_edges_data2, edges_data2 = G.best_relabelling()
-            ....:         assert fp2 == fp, G
-            ....:         assert half_edges_data2 == half_edges_data, (G, half_edges_data2, half_edges_data)
-            ....:         assert edges_data2 == edges_data, (G, edges_data2, edges_data)
-            Triangulation("(0,~1,2)(~0,1,~3)(~2,~4,6)(3,4,~5)(5,~9,~7)(~6,8,7)(~8,~10,11)(9,10,~11)")
-            Triangulation("(0,1,3)(2,4,~4)(~2,5,~5)(6,7,8)")
-            VeeringTriangulation("(0,~1,2)(~0,1,~3)(~2,~4,6)(3,4,~5)(5,~9,~7)(~6,8,7)(~8,~10,11)(9,10,~11)", "BRBBBRRBBBBR")
-            VeeringTriangulation("(0,16,~15)(~0,~14,15)(1,19,~18)(~1,~23,8)(2,22,~21)(~2,~8,9)(3,21,~20)(~3,~9,10)(4,20,~19)(~4,~10,11)(5,23,~22)(~5,~11,12)(6,18,~17)(~6,~12,13)(7,17,~16)(~7,~13,14)", "RRRRRRRRBBBBBBBBBBBBBBBB")
-            StrebelGraph("(0,6,~5,~3,~1,4,~4,2,~2)(~0,3)(1)(5)(~6)")
-            StrebelGraph("(0,6,~5,~3,~1,4,~4:3,2,~2:3)(~0,3:2)(1:2)(5:2)(~6)")
-        """
+        if kind not in ("data", "classes"):
+            raise ValueError("kind must be 'data' or 'classes'")
         n = len(self._vp)
-        ne = n // 2
+        fp = self._fp
+        data = []
+        half_edge_name = "half_edge_" + kind
+        edge_name = "edge_" + kind
 
-        if not self.is_connected():
-            # each component is labelled with consecutive half-edge labels
-            # we use canonical labels for each of them, and then use a total ordering on the components
-            components = {}
-            for cc in self.connected_components():
-                # TODO: set check to False
-                comp = self.submap(cc, check=True)
-                relabelling_best, fp_best, half_edges_data_best, edges_data_best = comp.best_relabelling(return_all=return_all)
+        def check_integers(d, name, edges=False):
+            # the values on inactive half-edges are ignored, so they are not
+            # checked either
+            for i, x in enumerate(d):
+                if (fp[2 * i] != -1 or fp[2 * i + 1] != -1) if edges else fp[i] != -1:
+                    try:
+                        operator.index(x)
+                    except TypeError:
+                        raise ValueError("{} must contain integers, got {!r}".format(name, x)) from None
 
-                comp_hashable = [fp_best.tobytes()]
-                comp_hashable.extend(data.tobytes() for data in half_edges_data_best)
-                comp_hashable.extend(data.tobytes() for data in edges_data_best)
-                comp_hashable = tuple(comp_hashable)
-                if comp_hashable not in components:
-                    components[comp_hashable] = []
-                if return_all:
-                    data = (cc, relabelling_best[0], relabelling_best, fp_best, half_edges_data_best, edges_data_best)
-                else:
-                    data = (cc, relabelling_best, None, fp_best, half_edges_data_best, edges_data_best)
+        # each decoration is first converted by isomorphism._decoration_array,
+        # a typed loop that applies to a list, a tuple or an array of
+        # typecode 'i' whose values are integers (anything with __index__,
+        # Sage Integer included) in the range of a C int, and checks them on
+        # the way; on any other input it returns None and the decoration is
+        # checked in Python and passed as it is, its values converted later
+        # by the isomorphism module (an OverflowError is raised there)
+        convert = isomorphism._decoration_array
+        if half_edge_data is not None:
+            if isinstance(half_edge_data, tuple) and half_edge_data and all(isinstance(d, (list, tuple, array)) for d in half_edge_data):
+                arrays = half_edge_data
+            else:
+                arrays = (half_edge_data,)
+            for d in arrays:
+                if check and len(d) != n:
+                    raise ValueError("{} must have length {}".format(half_edge_name, n))
+                a = convert(d, fp)
+                if a is None:
+                    if check:
+                        check_integers(d, half_edge_name)
+                    a = d
+                data.append(a)
+        if edge_data is not None:
+            if check and len(edge_data) != n // 2:
+                raise ValueError("{} must have length {}".format(edge_name, n // 2))
+            a = convert(edge_data, fp, True)
+            if a is None:
+                if check:
+                    check_integers(edge_data, edge_name, edges=True)
+                a = [edge_data[h // 2] for h in range(n)]
+            data.append(a)
+        for d, p, name, cells in ((vertex_data, self._vp, "vertex_" + kind, "vertices"),
+                                  (face_data, self._fp, "face_" + kind, "faces")):
+            if d is None:
+                continue
+            if check and len(d) != n:
+                raise ValueError("{} must have length {}".format(name, n))
+            a = convert(d, fp)
+            if a is None:
+                if check:
+                    check_integers(d, name)
+                    if any(p[h] != -1 and d[p[h]] != d[h] for h in range(n)):
+                        raise ValueError("{} must be constant on {}".format(name, cells))
+                a = d
+            elif check and not isomorphism._constant_on_cycles(a, p):
+                raise ValueError("{} must be constant on {}".format(name, cells))
+            data.append(a)
+        return tuple(data)
 
-                components[comp_hashable].append(data)
+    _ROOT_RULES = {"all": isomorphism.ROOTS_ALL,
+                   "half-edge-max": isomorphism.ROOTS_HALF_EDGE_MAX,
+                   "half-edge-fewest": isomorphism.ROOTS_HALF_EDGE_FEWEST,
+                   "edge-max": isomorphism.ROOTS_EDGE_MAX,
+                   "edge-fewest": isomorphism.ROOTS_EDGE_FEWEST,
+                   "half-edge-max+data": isomorphism.ROOTS_HALF_EDGE_MAX | isomorphism.ROOTS_DATA,
+                   "half-edge-fewest+data": isomorphism.ROOTS_HALF_EDGE_FEWEST | isomorphism.ROOTS_DATA,
+                   "edge-max+data": isomorphism.ROOTS_EDGE_MAX | isomorphism.ROOTS_DATA,
+                   "edge-fewest+data": isomorphism.ROOTS_EDGE_FEWEST | isomorphism.ROOTS_DATA}
 
-            relabelling_best = array('i', [-1] * n)
-            fp_best = array('i', [-1] * n)
-            half_edges_data_best = array('i', [0] * n)
-            edges_data_best = array('i', [0] * n)
-
-            shift = 0
-            for comp_hashable in sorted(components):
-                value = components[comp_hashable]
-                for comp, comp_relabelling_best, _, _, _, _ in components[comp_hashable]:
-                    # NOTE: elements in comp are edges, not half-edges
-                    for i, j in enumerate(comp):
-                        i0 = comp_relabelling_best[2 * i]
-                        i1 = comp_relabelling_best[2 * i + 1]
-                        relabelling_best[2 * j] = shift + i0
-                        relabelling_best[2 * j + 1] = shift + i1
-                    shift += 2 * len(comp)
-
-            fp_best = perm_conjugate(self._fp, relabelling_best)
-            half_edges_data_best = tuple(l[:] for l in self._half_edges_data)
-            for ldest, lsrc in zip(half_edges_data_best, self._half_edges_data):
-                perm_on_array(ldest, lsrc, relabelling_best, n)
-            edges_data_best = tuple(l[:] for l in self._edges_data)
-            for ldest, lsrc in zip(edges_data_best, self._edges_data):
-                perm_on_edge_array(ldest, lsrc, relabelling_best, n)
-
-            if not return_all:
-                return (relabelling_best, fp_best, half_edges_data_best, edges_data_best)
-
-            relabellings = []
-            for oc in itertools.product(*[itertools.permutations(components[comp_hashable]) for comp_hashable in sorted(components)]):
-                # run through all permutations of isomorphic components
-                comps = [data[0] for isom_comps in oc for data in isom_comps]
-                for comp_relabellings in itertools.product(*[data[2] for isom_comps in oc for data in isom_comps]):
-                    # run through products available relabellings
-                    relabelling = array('i', [-1] * n)
-                    shift = 0
-                    for comp, comp_relabelling in zip(comps, comp_relabellings):
-                        # NOTE: elements in comp are edges, not half-edges
-                        for i, j in enumerate(comp):
-                            i0 = comp_relabelling[2 * i]
-                            i1 = comp_relabelling[2 * i + 1]
-                            relabelling[2 * j] = shift + i0
-                            relabelling[2 * j + 1] = shift + i1
-                        shift += 2 * len(comp)
-                    relabellings.append(relabelling)
-
-            return (relabellings, fp_best, half_edges_data_best, edges_data_best)
-
-        else:
-            # connected case
-            fp = self._fp
-            half_edges_data = self._half_edges_data
-            edges_data = self._edges_data
-            relabellings = []
-
-            relabelling_new = array('i', [-1] * n)
-            relabelling_best = array('i', [-1] * n)
-            fp_new = array('i', [-1] * n)
-            fp_best = array('i', [-1] * n)
-            half_edges_data_new = tuple(l[:] for l in half_edges_data)
-            half_edges_data_best = tuple(l[:] for l in half_edges_data)
-            edges_data_new = tuple(l[:] for l in edges_data)
-            edges_data_best = tuple(l[:] for l in edges_data)
-            k_half_edges = len(half_edges_data)
-            k_edges = len(edges_data)
-
-            half_edges = self.half_edges()
-            edge_relabelling_from(relabelling_best, fp_best, self._fp, 2 * ne, next(half_edges), 0)
-            for i in range(k_half_edges):
-                perm_on_array(half_edges_data_best[i], half_edges_data[i], relabelling_best, 2 * ne)
-            for i in range(k_edges):
-                perm_on_edge_array(edges_data_best[i], edges_data[i], relabelling_best, 2 * ne)
-
-            if return_all:
-                relabellings.append(relabelling_best[:])
-
-            for start_half_edge in half_edges:
-                # reinitialize relabelling_new as intended by edge_relabelling_from
-                for i in range(n):
-                    relabelling_new[i] = fp_new[i] = -1
-                end_image = edge_relabelling_from(relabelling_new, fp_new, self._fp, n, start_half_edge, 0)
-                assert end_image == 2 * ne, (end_image, ne)
-                assert sum(x == -1 for x in fp_new) == sum(x == -1 for x in self._fp)
-                assert all(x != -1 for x in relabelling_new)
-
-                c = 0
-                if fp_new < fp_best:
-                    # no need to compare anything else
-                    c = -1
-                elif fp_new > fp_best:
-                    # no need to go further
-                    c = 1
-                    continue
-
-                for i in range(k_half_edges):
-                    perm_on_array(half_edges_data_new[i], half_edges_data[i], relabelling_new, 2 * ne)
-                    if not c:
-                        if half_edges_data_new[i] < half_edges_data_best[i]:
-                            c = -1
-                        elif half_edges_data_new[i] > half_edges_data_best[i]:
-                            c = 1
-                            break
-                if c == 1:
-                    continue
-
-                for i in range(k_edges):
-                    perm_on_edge_array(edges_data_new[i], edges_data[i], relabelling_new, 2 * ne)
-                    if not c:
-                        if edges_data_new[i] < edges_data_best[i]:
-                            c = -1
-                        elif edges_data_new[i] > edges_data_best[i]:
-                            c = 1
-                            break
-                if c == 1:
-                    continue
-
-                # at this stage either c=0 and relabelling is identical or c=-1 and we found something better
-                if c == -1:
-                    fp_best, fp_new = fp_new, fp_best
-                    relabelling_best, relabelling_new = relabelling_new, relabelling_best
-                    half_edges_data_best, half_edges_data_new = half_edges_data_new, half_edges_data_best
-                    edges_data_best, edges_data_new = edges_data_new, edges_data_best
-                    if return_all:
-                        relabellings.clear()
-                        relabellings.append(relabelling_best[:])
-                elif return_all:
-                    assert c == 0
-                    relabellings.append(relabelling_new[:])
-
-            return (relabellings, fp_best, half_edges_data_best, edges_data_best) if return_all else (relabelling_best, fp_best, half_edges_data_best, edges_data_best)
-
-    # TODO: expand and clean documentation
-    def set_canonical_labels(self, mapping=False, check=True):
+    @staticmethod
+    def _root_rule(root_rule):
         r"""
-        Set labels in a canonical way in its automorphism class.
+        Return the integer of :mod:`combisurf.isomorphism` for the rule
+        ``root_rule``, one of the strings ``"all"``, ``"half-edge-max"``,
+        ``"half-edge-fewest"``, ``"edge-max"`` and ``"edge-fewest"``, or one
+        of the last four followed by ``"+data"``; any other value raises a
+        ``ValueError``.
 
         EXAMPLES::
 
-            sage: from veerer import *
-            sage: from veerer.permutation import perm_random, perm_random_centralizer
-
-            sage: t = [(-12, 4, -4), (-11, -1, 11), (-10, 0, 10), (-9, 9, 1),
-            ....:      (-8, 8, -2), (-7, 7, 2), (-6, 6, -3), (-5, 5, 3)]
-            sage: T = Triangulation(t, mutable=True)
-            sage: T
-            Triangulation("(0,10,~9)(~0,11,~10)(1,~8,9)(~1,~7,8)(2,~6,7)(~2,~5,6)(3,~4,5)(~3,~11,4)")
-            sage: T._check()
-            sage: T.set_canonical_labels()
-            sage: T
-            Triangulation("(0,1,2)(~0,~2,3)(~1,4,5)(~3,6,7)(~4,8,~5)(~6,9,~7)(~8,10,11)(~9,~11,~10)")
-            sage: T._check()
-        """
-        if check:
-            self._assert_mutable()
-
-        r, fp_best, half_edges_data_best, edges_data_best = self.best_relabelling()
-        self._fp = fp_best
-        self._vp = perm_conjugate(self._vp, r)
-        self._half_edges_data = half_edges_data_best
-        self._edges_data = edges_data_best
-        self._set_data_pointers()
-        if mapping:
-            return r
-
-    def iso_sig(self):
-        r"""
-        Return a canonical signature.
-
-        EXAMPLES::
-
-            sage: from veerer import *
-            sage: T = Triangulation("(0,3,1)(~0,4,2)(~1,~2,~4)")
-            sage: T.iso_sig()
-            '5_1__1_2~46098537_0000000000'
-            sage: TT = Triangulation.from_string(T.iso_sig())
-            sage: TT
-            Triangulation("(0,1,2)(~1,3,4)(~2,~4,~3)")
-            sage: TT.iso_sig() == T.iso_sig()
-            True
-
-            sage: T = Triangulation("(0,10,~6)(1,12,~2)(2,14,~3)(3,16,~4)(4,~13,~5)(5,~1,~0)(6,~17,~7)(7,~14,~8)(8,13,~9)(9,~11,~10)(11,~15,~12)(15,17,~16)")
-            sage: T.iso_sig()
-            'i_1__1_264a0e8i1mcj3sgr5tkq7xov9dbupwfzhyln_000000000000000000000000000000000000'
-            sage: Triangulation.from_string(T.iso_sig())
-            Triangulation("(0,1,2)(~0,3,4)(~1,5,6)(~2,7,8)(~3,9,10)(~4,11,12)(~5,~9,13)(~6,14,~12)(~7,~13,15)(~8,~14,16)(~10,~16,17)(~11,~15,~17)")
-
-            sage: t = [(-12, 4, -4), (-11, -1, 11), (-10, 0, 10), (-9, 9, 1),
-            ....:      (-8, 8, -2), (-7, 7, 2), (-6, 6, -3), (-5, 5, 3)]
-            sage: cols = [RED, RED, RED, RED, BLUE, BLUE, BLUE, BLUE, BLUE, BLUE, BLUE, BLUE]
-            sage: T = VeeringTriangulation(t, cols, mutable=True)
-            sage: T.iso_sig()
-            'c_1_1_1_2548061cag39ei7dbkfnmjhl_000000000000000000000000_122212122212'
-
-        If we relabel the triangulation, the isomorphic signature does not change::
-
-            sage: from veerer.permutation import perm_random_centralizer
-            sage: p = perm_random_centralizer(T.edge_permutation())
-            sage: T.relabel(p)
-            sage: T.iso_sig()
-            'c_1_1_1_2548061cag39ei7dbkfnmjhl_000000000000000000000000_122212122212'
-
-        An isomorphic triangulation can be reconstructed from the isomorphic
-        signature via::
-
-            sage: s = T.iso_sig()
-            sage: T2 = VeeringTriangulation.from_string(s)
-            sage: T == T2
-            False
-            sage: T.is_isomorphic(T2)
-            True
+            sage: from combisurf import OrientedMap
+            sage: OrientedMap._root_rule("all"), OrientedMap._root_rule("edge-fewest")
+            (0, 4)
+            sage: OrientedMap._root_rule("half-edge-fewest+data"), OrientedMap._root_rule("edge-fewest+data")
+            (10, 12)
 
         TESTS::
 
-            sage: from veerer.veering_triangulation import VeeringTriangulation
-            sage: from veerer.permutation import perm_random
+            sage: OrientedMap._root_rule("all+data")
+            Traceback (most recent call last):
+            ...
+            ValueError: root_rule must be one of 'all', 'half-edge-max', 'half-edge-fewest', 'edge-max', 'edge-fewest', 'half-edge-max+data', 'half-edge-fewest+data', 'edge-max+data', 'edge-fewest+data', got 'all+data'
 
-            sage: t = [(-12, 4, -4), (-11, -1, 11), (-10, 0, 10), (-9, 9, 1),
-            ....:      (-8, 8, -2), (-7, 7, 2), (-6, 6, -3), (-5, 5, 3)]
-            sage: cols = [RED, RED, RED, RED, BLUE, BLUE, BLUE, BLUE, BLUE, BLUE, BLUE, BLUE]
-            sage: T = VeeringTriangulation(t, cols, mutable=True)
-            sage: iso_sig = T.iso_sig()
-            sage: for _ in range(10):
-            ....:     p = perm_random_centralizer(T.edge_permutation())
-            ....:     T.relabel(p)
-            ....:     assert T.iso_sig() == iso_sig
-
-            sage: VeeringTriangulation("(0,1,2)(3,4,~1)(5,6,~4)", "RBGGRBG").iso_sig()
-            '7_1_1_1_2~4~068~5ac~9~_00000000000000_8128128'
-            sage: VeeringTriangulation.from_string('7_1_1_1_2~4~068~5ac~9~_00000000000000_8128128')
-            VeeringTriangulation("(0,1,2)(~2,3,4)(~4,5,6)", "GRBGRBG")
+            sage: OrientedMap._root_rule("edge_max")
+            Traceback (most recent call last):
+            ...
+            ValueError: root_rule must be one of 'all', 'half-edge-max', 'half-edge-fewest', 'edge-max', 'edge-fewest', 'half-edge-max+data', 'half-edge-fewest+data', 'edge-max+data', 'edge-fewest+data', got 'edge_max'
+            sage: OrientedMap._root_rule(3)
+            Traceback (most recent call last):
+            ...
+            ValueError: root_rule must be one of 'all', 'half-edge-max', 'half-edge-fewest', 'edge-max', 'edge-fewest', 'half-edge-max+data', 'half-edge-fewest+data', 'edge-max+data', 'edge-fewest+data', got 3
+            sage: OrientedMap._root_rule([])
+            Traceback (most recent call last):
+            ...
+            ValueError: root_rule must be one of 'all', 'half-edge-max', 'half-edge-fewest', 'edge-max', 'edge-fewest', 'half-edge-max+data', 'half-edge-fewest+data', 'edge-max+data', 'edge-fewest+data', got []
         """
-        T = self.copy(mutable=True)
-        T.set_canonical_labels()
-        return T.to_string()
+        try:
+            return OrientedMap._ROOT_RULES[root_rule]
+        except (KeyError, TypeError):
+            raise ValueError("root_rule must be one of 'all', 'half-edge-max', 'half-edge-fewest', "
+                             "'edge-max', 'edge-fewest', 'half-edge-max+data', 'half-edge-fewest+data', "
+                             "'edge-max+data', 'edge-fewest+data', got {!r}".format(root_rule)) from None
 
-    def _non_isom_easy(self, other):
+    @staticmethod
+    def _keyed_minimisers(fp, data, classes, rule, key):
         r"""
-        A quick certificate of non-isomorphism that does not require relabellings.
+        Return ``(r, stab, value)``: the first of the relabellings ``r0 ∘ a``
+        of smallest value of ``key``, with ``r0`` the canonical labelling
+        and ``a`` running through the automorphisms in the order of
+        :meth:`automorphisms`; the automorphisms ``a`` with ``key(r ∘ a) ==
+        key(r)``, in that order; and ``key(r)``.
+
+        The relabellings that reach the minimal canonical key are exactly the
+        ``r0 ∘ a``. As ``a`` runs through the automorphisms, so does
+        ``a0 ∘ a`` for a fixed ``a0``, hence the stabiliser is read from the
+        values already computed: ``key`` is called once per automorphism.
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~1,~2)")
+            sage: r, stab, value = OrientedMap._keyed_minimisers(m._fp, (), (), 0, lambda r: r[0] // 2)
+            sage: r, len(stab), value
+            (array('i', [0, 1, 2, 3, 4, 5]), 2, 0)
         """
-        return (len(self._vp) != len(other._vp) or
-            perm_cycle_type(self._vp) != perm_cycle_type(other._vp) or
-            self.num_folded_edges() != other.num_folded_edges() or
-            perm_cycle_type(self._fp) != perm_cycle_type(other._fp) or
-            any(sorted(l_self) != sorted(l_other) for l_self, l_other in zip(self._half_edges_data, other._half_edges_data)) or
-            any(sorted(l_self) != sorted(l_other) for l_self, l_other in zip(self._edges_data, other._edges_data)))
+        r0 = isomorphism.canonical_labelling(fp, data, classes, root_rule=rule)
+        automorphisms = isomorphism.automorphisms(fp, data, classes, root_rule=rule)
+        values = [key(array('i', [r0[x] for x in a])) for a in automorphisms]
+        best = values[0]
+        for v in values:
+            if v < best:
+                best = v
+        minimal = [a for a, v in zip(automorphisms, values) if v == best]
+        a0 = minimal[0]
+        inverse = array('i', a0)
+        for h, x in enumerate(a0):
+            inverse[x] = h
+        kept = {tuple([inverse[x] for x in b]) for b in minimal}
+        stabiliser = [a for a in automorphisms if tuple(a) in kept]
+        return array('i', [r0[x] for x in a0]), stabiliser, best
 
-    def is_isomorphic(self, other, certificate=False):
+    def _keyed_isomorphism(self, other, data1, data2, classes1, classes2, rule, key):
         r"""
-        Return whether ``self`` is isomorphic to ``other``.
+        Return an isomorphism from this map to ``other`` (as in
+        :meth:`is_isomorphic`) or ``None``, the canonical forms being
+        followed by the value of the pair ``key`` on the labellings of
+        smallest value.
+        """
+        r, _, value1 = self._keyed_minimisers(self._fp, data1, classes1, rule, key[0])
+        s, _, value2 = self._keyed_minimisers(other._fp, data2, classes2, rule, key[1])
+        form1 = isomorphism.canonical_form(self._fp, data1, classes1, root_rule=rule) + (value1,)
+        form2 = isomorphism.canonical_form(other._fp, data2, classes2, root_rule=rule) + (value2,)
+        if form1 != form2:
+            return None
+        inverse = array('i', s)
+        for h, x in enumerate(s):
+            inverse[x] = h
+        fp1 = self._fp
+        n1 = len(fp1)
+        same = n1 == len(other._fp)
+        return array('i', [inverse[r[h]] if same or fp1[h] != -1 or fp1[h ^ 1] != -1 else -1 for h in range(n1)])
+
+    def canonical_labelling(self, half_edge_data=None, edge_data=None, vertex_data=None, face_data=None,
+                            half_edge_classes=None, edge_classes=None, vertex_classes=None, face_classes=None,
+                            check=True, root_rule="half-edge-fewest+data", key=None):
+        r"""
+        Return the canonical labelling of this map with the given
+        decorations.
+
+        The ``*_data`` decorations are matched exactly, the ``*_classes``
+        decorations up to relabelling. A disconnected map is labelled
+        component after component, and the values of a ``*_classes``
+        decoration are numbered across the components, so that its classes
+        may tie several components together.
 
         INPUT:
 
-        - ``other`` - a constellation
+        - ``half_edge_data`` -- optional; either one decoration, a list or
+          array indexed by half-edges, or several decorations, given as a
+          tuple whose entries are all lists, tuples or ``array.array``; any
+          other tuple, and any other value, is one decoration. The values
+          are integers in the range of a C ``int``
 
-        - ``certificate`` -- optional boolean (default ``False``), whether to
-           additionally return the relabelling when ``self`` and ``other`` are
-           isomorphic
+        - ``edge_data`` -- optional; a list indexed by edges, of integers
+          in the range of a C ``int``
+
+        - ``vertex_data``, ``face_data`` -- optional; lists indexed by
+          half-edges, constant on each vertex and on each face respectively
+
+        - ``half_edge_classes``, ``edge_classes``, ``vertex_classes``,
+          ``face_classes`` -- optional; decorations of the same shapes as
+          ``half_edge_data``, ``edge_data``, ``vertex_data`` and
+          ``face_data``, matched up to relabelling
+
+        - ``check`` -- boolean (default ``True``); whether to check the
+          lengths of the decorations, that their values are integers and
+          the constancy of ``vertex_data``, ``face_data``,
+          ``vertex_classes`` and ``face_classes``
+
+        - ``root_rule`` -- string (default ``"half-edge-fewest+data"``:
+          decorations narrow the roots tried, and on an undecorated map it
+          is ``"half-edge-fewest"``, which tries fewer roots than
+          ``"all"``: an exploration of the GL(2, Z)-orbit of an origami of
+          50 squares took 1.44 s instead of 2.81 s); the half-edges tried
+          as roots of the canonical labelling, among those of one class of
+          half-edges preserved by every isomorphism: ``"all"`` tries every
+          half-edge; ``"half-edge-max"`` and ``"half-edge-fewest"`` group
+          the half-edges by the degrees of their vertex and of their face;
+          ``"edge-max"`` and ``"edge-fewest"`` by these degrees for the
+          half-edge and for its twin, and whether the two are at the same
+          vertex and in the same face. ``"*-max"`` tries the class of the
+          largest invariant, ``"*-fewest"`` the class with the fewest
+          half-edges (ties broken by the largest invariant); on a
+          disconnected map the class is chosen among the half-edges not
+          labelled yet, component after component. Each rule but ``"all"``
+          followed by ``"+data"`` (``"half-edge-max+data"``,
+          ``"half-edge-fewest+data"``, ``"edge-max+data"``,
+          ``"edge-fewest+data"``) appends to the invariant of a half-edge
+          the values of the ``*_data`` decorations at it (and at its twin
+          under the edge rules), never those of the ``*_classes``: the
+          classes are finer, so fewer roots are tried on a decorated map,
+          and without ``*_data`` the results are those of the rule without
+          ``"+data"``. The labellings and the
+          canonical forms under two rules are not comparable. Any other
+          value raises a ``ValueError``, whatever ``check``. See
+          :mod:`combisurf.isomorphism_naive` for the definitions.
+
+        - ``key`` -- optional; a callable that takes a relabelling of this
+          map (an ``array('i')`` sending each half-edge to its new label, as
+          returned here) and returns a value comparable with ``<`` and
+          ``==``. The relabellings that reach the minimal canonical key are
+          the ``r0 ∘ a`` (``h`` goes to ``r0[a[h]]``) for ``a`` in
+          :meth:`automorphisms`, ``r0`` the labelling without ``key``; with
+          ``key`` the result is the first of them of smallest value of
+          ``key``. One call of ``key`` is made per automorphism, on the full
+          list of automorphisms (at least `k!` on `k` isomorphic
+          components). With ``check=True`` a ``key`` that is not callable
+          raises a ``TypeError``. The labels given to the inactive edges are
+          not determined by the isomorphism class: a ``key`` that depends on
+          them does not give the same value on isomorphic maps.
+
+          Requirement: ``key(r)`` must depend only on the map, with its
+          decorations, relabelled by ``r``. The minimisers of smallest value
+          of ``key`` are then a coset of the automorphisms that ``key``
+          keeps, and these form a group. The code does not check it.
+
+        The values of a decoration are integers (Python ``int``, Sage
+        ``Integer``, or anything with an ``__index__`` method); the values
+        on inactive half-edges are ignored. With ``check=True`` any other
+        value raises a ``ValueError``. The values of a ``*_data``
+        decoration are stored as C ``int``: a value outside the range of a C
+        ``int`` raises an ``OverflowError``, whatever ``check``. The values
+        of a ``*_classes`` decoration are renumbered first and may be any
+        integers.
+
+        A decoration matched *exactly* must take the same value on a
+        half-edge and on its image by an isomorphism. A decoration matched
+        *up to relabelling* only needs its values to correspond through a
+        bijection: an isomorphism ``r`` preserves the decoration ``c`` of
+        the first map and ``c'`` of the second when there is a bijection
+        ``s`` of values with ``c'[r[h]] == s(c[h])`` for every active
+        half-edge ``h``. Only the partition of the half-edges (edges,
+        vertices, faces) into classes of equal values matters; for
+        instance, the cylinders of a cylinder diagram pair its faces, and
+        the pairing is given by ``face_classes`` with one value per
+        cylinder.
+
+        OUTPUT: an ``array('i')`` that maps each half-edge to its canonical
+        label: a relabelling accepted by :meth:`relabel`, which gives the
+        active edges the labels ``0, 1, ...`` and the inactive edges the
+        following ones. Two maps with decorations are isomorphic if and only
+        if they are equal once relabelled by their canonical labellings.
+        See :mod:`combisurf.isomorphism` for the ordering.
 
         EXAMPLES::
 
-            sage: from veerer import Triangulation
-            sage: sphere = Triangulation("(0,1,2)(~0,~2,~1)")
-            sage: sphere2 = Triangulation("(0,2,1)(~0,~1,~2)")
-            sage: torus = Triangulation("(0,1,2)(~0,~1,~2)")
-            sage: sphere.is_isomorphic(sphere2)
+            sage: from combisurf import OrientedMap
+            sage: m1 = OrientedMap(fp="(0,1,2)(~0,~2,~1)", mutable=True)
+            sage: m2 = OrientedMap(fp="(0,2,1)(~0,~1,~2)", mutable=True)
+            sage: m1.canonical_labelling()
+            array('i', [0, 1, 2, 3, 4, 5])
+            sage: m2.canonical_labelling()
+            array('i', [0, 1, 4, 5, 2, 3])
+            sage: m1.relabel(m1.canonical_labelling())
+            sage: m2.relabel(m2.canonical_labelling())
+            sage: m1 == m2
             True
-            sage: sphere.is_isomorphic(torus)
+
+        An edge colouring gives the same labelling as ``edge_data`` or as
+        ``half_edge_data``::
+
+            sage: m = OrientedMap(fp="(0,~1,2)(~0,1,~3)(4,~5,3)(~4,6,~2)(7,~6,8)(~7,5,~9)(10,~11,9)(~10,11,~8)")
+            sage: colours = [2, 1, 2, 2, 2, 1, 1, 2, 2, 2, 2, 1]
+            sage: r = m.canonical_labelling(edge_data=colours)
+            sage: r == m.canonical_labelling(half_edge_data=[colours[h // 2] for h in range(24)])
+            True
+
+        The same colouring matched up to relabelling: swapping the two
+        colours changes neither the labelling nor the canonical form, which
+        differs when the colours are matched exactly::
+
+            sage: swapped = [3 - c for c in colours]
+            sage: m.canonical_labelling(edge_classes=colours) == m.canonical_labelling(edge_classes=swapped)
+            True
+            sage: m.canonical_form(edge_classes=colours) == m.canonical_form(edge_classes=swapped)
+            True
+            sage: m.canonical_form(edge_data=colours) == m.canonical_form(edge_data=swapped)
             False
+
+        All the relabellings that reach the minimal canonical key, and a
+        ``key`` that breaks the symmetry: the label of the edge ``0`` of the
+        triangle pair, which is kept in 2 of the 6 labellings. The first
+        labelling of smallest value is returned::
+
+            sage: from array import array
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~1,~2)")
+            sage: r0 = m.canonical_labelling()
+            sage: minimisers = [array('i', [r0[x] for x in a]) for a in m.automorphisms()]
+            sage: len(minimisers), len(set(tuple(r) for r in minimisers))
+            (6, 6)
+            sage: m.canonical_labelling(key=lambda r: -(r[0] // 2))
+            array('i', [4, 5, 0, 1, 2, 3])
+            sage: m.canonical_labelling(key=lambda r: r[0] // 2)
+            array('i', [0, 1, 2, 3, 4, 5])
+
+        TESTS:
+
+        A ``key`` that is not callable::
+
+            sage: m.canonical_labelling(key=3)
+            Traceback (most recent call last):
+            ...
+            TypeError: key must be callable
+
+        A label gap (the edge ``1`` is inactive) and a folded edge::
+
+            sage: m = OrientedMap(fp="(0,2,~2)")
+            sage: m.canonical_labelling()
+            array('i', [2, 3, 4, 5, 1, 0])
+
+        Disconnected maps: two triangles and a folded edge, labelled from
+        the folded edge, whose component is the smallest; two edges whose
+        face classes pair the faces ``(0)`` and ``(~1)``::
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~2,~1)(3)(4,5,6)(~4,~6,~5)")
+            sage: m.canonical_labelling()
+            array('i', [2, 3, 4, 5, 6, 7, 0, 1, 8, 9, 10, 11, 12, 13])
+            sage: OrientedMap(fp="(0)(~0)(1)(~1)").canonical_labelling(face_classes=[0, 1, 1, 0])
+            array('i', [0, 1, 3, 2])
+
+        A value of a ``*_data`` decoration outside the range of a C ``int``
+        raises an ``OverflowError``, whatever ``check``, whereas the values
+        of a ``*_classes`` decoration may be any integers::
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~1,~2)")
+            sage: m.canonical_labelling(half_edge_data=[2**40] * 6)
+            Traceback (most recent call last):
+            ...
+            OverflowError: value too large to convert to int
+            sage: m.canonical_labelling(half_edge_data=[2**40] * 6, check=False)
+            Traceback (most recent call last):
+            ...
+            OverflowError: value too large to convert to int
+            sage: m.canonical_labelling(half_edge_classes=[2**40] * 6)
+            array('i', [0, 1, 2, 3, 4, 5])
+
+        The checks of the ``*_classes`` keywords::
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~1,~2)")
+            sage: m.canonical_labelling(half_edge_classes=[0, 1, 2])
+            Traceback (most recent call last):
+            ...
+            ValueError: half_edge_classes must have length 6
+            sage: m.canonical_labelling(half_edge_classes=[0, 1, 2, 3, 4, 'a'])
+            Traceback (most recent call last):
+            ...
+            ValueError: half_edge_classes must contain integers, got 'a'
+            sage: m.canonical_labelling(edge_classes=[0, 1])
+            Traceback (most recent call last):
+            ...
+            ValueError: edge_classes must have length 3
+            sage: m.canonical_labelling(edge_classes=[0, 1, None])
+            Traceback (most recent call last):
+            ...
+            ValueError: edge_classes must contain integers, got None
+            sage: m.canonical_labelling(vertex_classes=[0, 0, 0])
+            Traceback (most recent call last):
+            ...
+            ValueError: vertex_classes must have length 6
+            sage: m.canonical_labelling(vertex_classes=[0, 0, 0, 0, 0, 0.5r])
+            Traceback (most recent call last):
+            ...
+            ValueError: vertex_classes must contain integers, got 0.5
+            sage: m.canonical_labelling(vertex_classes=[0, 1, 0, 1, 0, 1])
+            Traceback (most recent call last):
+            ...
+            ValueError: vertex_classes must be constant on vertices
+            sage: m.canonical_labelling(face_classes=[0, 0, 0])
+            Traceback (most recent call last):
+            ...
+            ValueError: face_classes must have length 6
+            sage: m.canonical_labelling(face_classes=[0, 1, 0, 1, 0, 'b'])
+            Traceback (most recent call last):
+            ...
+            ValueError: face_classes must contain integers, got 'b'
+            sage: m.canonical_labelling(face_classes=[0, 1, 1, 0, 0, 1])
+            Traceback (most recent call last):
+            ...
+            ValueError: face_classes must be constant on faces
+            sage: m.canonical_labelling(face_classes=[0, 1, 1, 0, 0, 1], check=False)
+            array('i', [2, 3, 4, 5, 0, 1])
+
+        Under a rule other than the default: the triangle beside a folded
+        edge is labelled from the triangle under ``"edge-max"`` and from the
+        folded edge under the default, two relabelled copies of a map get
+        the same canonical labelling, and an unknown rule raises an
+        error::
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~2,~1)(3)")
+            sage: m.canonical_labelling()
+            array('i', [2, 3, 4, 5, 6, 7, 0, 1])
+            sage: m.canonical_labelling(root_rule="edge-max")
+            array('i', [0, 1, 2, 3, 4, 5, 6, 7])
+            sage: m1 = OrientedMap(fp="(0,1,3)(2,4,~4)(~2,5,~5)(6,7,8)", mutable=True)
+            sage: m2 = OrientedMap(fp="(8,7,5)(6,4,~4)(~6,3,~3)(2,1,0)", mutable=True)
+            sage: m1.relabel(m1.canonical_labelling(root_rule="edge-max"))
+            sage: m2.relabel(m2.canonical_labelling(root_rule="edge-max"))
+            sage: m1 == m2
+            True
+            sage: m.canonical_labelling(root_rule="edge")
+            Traceback (most recent call last):
+            ...
+            ValueError: root_rule must be one of 'all', 'half-edge-max', 'half-edge-fewest', 'edge-max', 'edge-fewest', 'half-edge-max+data', 'half-edge-fewest+data', 'edge-max+data', 'edge-fewest+data', got 'edge'
+            sage: m.canonical_labelling(root_rule=3, check=False)
+            Traceback (most recent call last):
+            ...
+            ValueError: root_rule must be one of 'all', 'half-edge-max', 'half-edge-fewest', 'edge-max', 'edge-fewest', 'half-edge-max+data', 'half-edge-fewest+data', 'edge-max+data', 'edge-fewest+data', got 3
+
+        With the faces of the triangle decorated by ``0`` and ``1``,
+        ``"half-edge-max+data"`` tries the three half-edges of the face of
+        value ``1`` instead of the six of the triangle (as counted by
+        :mod:`combisurf.isomorphism_naive`), while ``"all+data"`` is not a
+        rule::
+
+            sage: from combisurf import isomorphism_naive
+            sage: fp = list(m.face_permutation())
+            sage: d = [0, 1, 0, 1, 0, 1, 0, 0]
+            sage: rules = [OrientedMap._root_rule(x) for x in ["half-edge-max", "half-edge-max+data"]]
+            sage: [len(isomorphism_naive._roots(fp, [-1] * 8, isomorphism_naive._root_invariants(fp, x, (d,)), x)) for x in rules]
+            [6, 3]
+            sage: m.canonical_labelling(face_data=d, root_rule="half-edge-max+data")
+            array('i', [1, 0, 5, 4, 3, 2, 6, 7])
+            sage: m.canonical_labelling(face_data=d, root_rule="all+data")
+            Traceback (most recent call last):
+            ...
+            ValueError: root_rule must be one of 'all', 'half-edge-max', 'half-edge-fewest', 'edge-max', 'edge-fewest', 'half-edge-max+data', 'half-edge-fewest+data', 'edge-max+data', 'edge-fewest+data', got 'all+data'
+        """
+        rule = self._root_rule(root_rule)
+        data = self._decoration_data(half_edge_data, edge_data, vertex_data, face_data, check)
+        classes = self._decoration_data(half_edge_classes, edge_classes, vertex_classes, face_classes, check, kind="classes")
+        if key is None:
+            return isomorphism.canonical_labelling(self._fp, data, classes, root_rule=rule)
+        self._check_key(key, check)
+        return self._keyed_minimisers(self._fp, data, classes, rule, key)[0]
+
+    @staticmethod
+    def _check_key(key, check):
+        r"""
+        Raise a ``TypeError`` when ``check`` is true and ``key`` is not callable.
+        """
+        if check and not callable(key):
+            raise TypeError("key must be callable")
+
+    def canonical_form(self, half_edge_data=None, edge_data=None, vertex_data=None, face_data=None,
+                       half_edge_classes=None, edge_classes=None, vertex_classes=None, face_classes=None,
+                       check=True, root_rule="half-edge-fewest+data", key=None):
+        r"""
+        Return the canonical form of this map with the given decorations.
+
+        The decorations and ``root_rule`` are given as in
+        :meth:`canonical_labelling`: the ``*_data`` matched exactly, the
+        ``*_classes`` up to relabelling. The map may be disconnected (see
+        :meth:`canonical_labelling`).
+
+        INPUT:
+
+        - ``half_edge_data``, ``edge_data``, ``vertex_data``, ``face_data``,
+          ``half_edge_classes``, ``edge_classes``, ``vertex_classes``,
+          ``face_classes``, ``check``, ``root_rule``, ``key`` -- as in
+          :meth:`canonical_labelling`
+
+        OUTPUT: a hashable tuple ``(fp, d_1, ..., d_k, c_1, ..., c_m)`` of
+        tuples, equal for two decorated maps under the same ``root_rule``
+        if and only if they are isomorphic: ``fp`` is the face permutation
+        in the canonical labels,
+        ``d_i`` the values of the ``i``-th ``*_data`` decoration (as a
+        half-edge array, in the order half-edge, edge, vertex, face) read in
+        the increasing order of the canonical labels of the active
+        half-edges, and ``c_i`` the values of the ``i``-th ``*_classes``
+        decoration (in the same order) read in the same order of half-edges
+        and renumbered ``0, 1, 2, ...`` by first appearance.
+
+        With a ``key`` (a callable on relabellings, see
+        :meth:`canonical_labelling`), the tuple has one more entry, the value
+        of ``key`` on the labelling of :meth:`canonical_labelling` with the
+        same ``key``; the form is hashable when this value is. This costs one
+        call of ``key`` per automorphism, on the full list of automorphisms
+        (at least `k!` on `k` isomorphic components). The requirement on
+        ``key`` is stated in :meth:`canonical_labelling`.
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m1 = OrientedMap(fp="(0,1,2)(~0,~2,~1)")
+            sage: m2 = OrientedMap(fp="(0,2,1)(~0,~1,~2)")
+            sage: m3 = OrientedMap(fp="(0,1,2)(~0,~1,~2)")
+            sage: m1.canonical_form()
+            ((2, 5, 4, 1, 0, 3),)
+            sage: m1.canonical_form() == m2.canonical_form()
+            True
+            sage: m1.canonical_form() == m3.canonical_form()
+            False
+
+        With a decoration::
+
+            sage: m1.canonical_form(edge_data=[0, 0, 1])
+            ((2, 5, 4, 1, 0, 3), (1, 1, 0, 0, 0, 0))
+
+        With a ``key``, here the label of the edge ``0``::
+
+            sage: m3.canonical_form(key=lambda r: r[0] // 2)
+            ((2, 3, 4, 5, 0, 1), 0)
+
+        With a decoration matched up to relabelling, renumbered by first
+        appearance::
+
+            sage: m1.canonical_form(edge_classes=[5, 5, 2])
+            ((2, 5, 4, 1, 0, 3), (0, 0, 0, 0, 1, 1))
+            sage: m3.canonical_form(face_data=[0, 1, 0, 1, 0, 1], face_classes=[4, 7, 4, 7, 4, 7])
+            ((2, 3, 4, 5, 0, 1), (1, 0, 1, 0, 1, 0), (0, 1, 0, 1, 0, 1))
+
+        A disconnected map, whose components are listed in any order, and
+        the classes renumbered across its two components::
+
+            sage: OrientedMap(fp="(0,1,2)(~0,~2,~1)(3)").canonical_form()
+            ((0, -1, 4, 7, 6, 3, 2, 5),)
+            sage: OrientedMap(fp="(0)(1,2,3)(~1,~3,~2)").canonical_form()
+            ((0, -1, 4, 7, 6, 3, 2, 5),)
+            sage: m = OrientedMap(fp="(0)(~0)(1)(~1)")
+            sage: m.canonical_form(face_classes=[0, 1, 1, 0]) == m.canonical_form(face_classes=[0, 1, 0, 1])
+            True
+            sage: m.canonical_form(face_classes=[0, 1, 2, 2])
+            ((0, 1, 2, 3), (0, 0, 1, 2))
+
+        Under the rule ``"edge-max"``, two isomorphic maps get the same
+        form, which differs from their form under ``"all"``::
+
+            sage: m1 = OrientedMap(fp="(0,1,3)(2,4,~4)(~2,5,~5)(6,7,8)")
+            sage: m2 = OrientedMap(fp="(8,7,5)(6,4,~4)(~6,3,~3)(2,1,0)")
+            sage: m1.canonical_form(root_rule="edge-max")
+            ((2, 4, 3, 0, 5, 1, 8, -1, 10, -1, 6, -1, 14, -1, 16, -1, 12, -1),)
+            sage: m1.canonical_form(root_rule="edge-max") == m2.canonical_form(root_rule="edge-max")
+            True
+            sage: m1.canonical_form(root_rule="all")
+            ((1, 2, 0, 4, 5, 3, 8, -1, 10, -1, 6, -1, 14, -1, 16, -1, 12, -1),)
+        """
+        rule = self._root_rule(root_rule)
+        data = self._decoration_data(half_edge_data, edge_data, vertex_data, face_data, check)
+        classes = self._decoration_data(half_edge_classes, edge_classes, vertex_classes, face_classes, check, kind="classes")
+        form = isomorphism.canonical_form(self._fp, data, classes, root_rule=rule)
+        if key is None:
+            return form
+        self._check_key(key, check)
+        return form + (self._keyed_minimisers(self._fp, data, classes, rule, key)[2],)
+
+    def automorphisms(self, half_edge_data=None, edge_data=None, vertex_data=None, face_data=None,
+                      half_edge_classes=None, edge_classes=None, vertex_classes=None, face_classes=None,
+                      check=True, root_rule="half-edge-fewest+data", key=None):
+        r"""
+        Return the automorphisms of this map with the given decorations.
+
+        The decorations and ``root_rule`` are given as in
+        :meth:`canonical_labelling`: the ``*_data`` matched exactly, the
+        ``*_classes`` up to relabelling. The list is the same group under
+        every ``root_rule``, in the order of the search of the rule. On
+        a disconnected map the automorphisms may permute isomorphic
+        components, and a ``*_classes`` decoration is preserved up to one
+        bijection of its values for all the components together. The list
+        is computed in full under every ``root_rule``: it has at least `k!`
+        elements on a map with `k` isomorphic components, which
+        :meth:`automorphism_generators` avoids.
+
+        With a ``key`` (a callable on relabellings, see
+        :meth:`canonical_labelling`), the list is reduced to the
+        automorphisms ``a`` with ``key(r ∘ a) == key(r)``, ``r`` the
+        labelling of :meth:`canonical_labelling` with the same ``key``, in
+        the same order: the stabiliser of what ``key`` encodes. One call of
+        ``key`` is made per automorphism of the full list. The requirement on
+        ``key`` is stated in :meth:`canonical_labelling`.
+
+        INPUT:
+
+        - ``half_edge_data``, ``edge_data``, ``vertex_data``, ``face_data``,
+          ``half_edge_classes``, ``edge_classes``, ``vertex_classes``,
+          ``face_classes``, ``check``, ``root_rule``, ``key`` -- as in
+          :meth:`canonical_labelling`
+
+        OUTPUT: the list of the automorphisms, the identity first, each an
+        ``array('i')`` permutation of the half-edges that commutes with the
+        face and vertex permutations, preserves the edges and the
+        decorations (the ``*_classes`` up to a bijection of their values),
+        and is the identity on the inactive edges. It is a relabelling
+        accepted by :meth:`relabel`.
+
+        EXAMPLES:
+
+        A triangulation in genus 2 with 4 automorphisms, and a sphere with 8::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(fp="(0,~1,2)(~0,1,~3)(4,~5,3)(~4,6,~2)(7,~6,8)(~7,5,~9)(10,~11,9)(~10,11,~8)")
+            sage: A = m.automorphisms()
+            sage: len(A)
+            4
+            sage: for a in A:
+            ....:     mm = m.copy(mutable=True)
+            ....:     mm.relabel(a)
+            ....:     assert mm == m
+            sage: m = OrientedMap(fp="(0,8,~7)(1,9,~0)(2,10,~1)(3,11,~2)(4,12,~3)(5,13,~4)(6,14,~5)(7,15,~6)")
+            sage: len(m.automorphisms())
+            8
+
+        The first map with an edge colouring keeps its 4 automorphisms::
+
+            sage: m = OrientedMap(fp="(0,~1,2)(~0,1,~3)(4,~5,3)(~4,6,~2)(7,~6,8)(~7,5,~9)(10,~11,9)(~10,11,~8)")
+            sage: len(m.automorphisms(edge_data=[2, 1, 2, 2, 2, 1, 1, 2, 2, 2, 2, 1]))
+            4
+
+        Decorations on half-edges::
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0)(~1)(~2)")
+            sage: len(m.automorphisms(half_edge_data=[0, 1, 0, 1, 0, 1]))
+            3
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~1,~2)")
+            sage: len(m.automorphisms())
+            6
+            sage: len(m.automorphisms(half_edge_data=[0, 1, 0, 1, 0, 1]))
+            3
+            sage: len(m.automorphisms(half_edge_data=[0, 1, 0, 1, 0, 2]))
+            1
+
+        Distinguishing the two faces (``face_data`` must be constant on
+        faces)::
+
+            sage: len(m.automorphisms(face_data=[0, 1, 0, 1, 0, 1]))
+            3
+            sage: m.automorphisms(face_data=[0, 1, 1, 0, 0, 1])
+            Traceback (most recent call last):
+            ...
+            ValueError: face_data must be constant on faces
+
+        Matched up to relabelling, the same face decoration keeps the
+        automorphisms that swap the two faces, and their two values::
+
+            sage: A = m.automorphisms(face_classes=[0, 1, 0, 1, 0, 1])
+            sage: len(A)
+            6
+            sage: A[1]
+            array('i', [1, 0, 3, 2, 5, 4])
+
+        A ``key`` that marks the edge ``0`` keeps the 2 automorphisms that
+        fix it, among the 6 of the triangle pair::
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~1,~2)")
+            sage: A = m.automorphisms(key=lambda r: r[0] // 2)
+            sage: len(A)
+            2
+            sage: A[0]
+            array('i', [0, 1, 2, 3, 4, 5])
+            sage: all(a[0] // 2 == 0 for a in A)
+            True
+
+        TESTS:
+
+        Folded edges and label gaps (the edges ``1`` and ``3`` are
+        inactive)::
+
+            sage: m = OrientedMap(fp="(0,2,4)")
+            sage: m.automorphisms()
+            [array('i', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
+             array('i', [4, 5, 2, 3, 8, 9, 6, 7, 0, 1]),
+             array('i', [8, 9, 2, 3, 0, 1, 6, 7, 4, 5])]
+
+        Disconnected maps: two triangles and a folded edge (the 6
+        automorphisms of each triangle, and the swap of the triangles), and
+        two edges whose face classes pair the faces ``(0)`` and ``(~1)``::
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~2,~1)(3)(4,5,6)(~4,~6,~5)")
+            sage: len(m.automorphisms())
+            72
+            sage: m = OrientedMap(fp="(0)(~0)(1)(~1)")
+            sage: len(m.automorphisms())
+            8
+            sage: m.automorphisms(face_classes=[0, 1, 1, 0])
+            [array('i', [0, 1, 2, 3]),
+             array('i', [1, 0, 3, 2]),
+             array('i', [2, 3, 0, 1]),
+             array('i', [3, 2, 1, 0])]
+
+        Under the rule ``"edge-max"``, the same group::
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~2,~1)(3)(4,5,6)(~4,~6,~5)")
+            sage: A = m.automorphisms(root_rule="edge-max")
+            sage: len(A), sorted(A) == sorted(m.automorphisms())
+            (72, True)
+            sage: m.automorphisms(root_rule="max")
+            Traceback (most recent call last):
+            ...
+            ValueError: root_rule must be one of 'all', 'half-edge-max', 'half-edge-fewest', 'edge-max', 'edge-fewest', 'half-edge-max+data', 'half-edge-fewest+data', 'edge-max+data', 'edge-fewest+data', got 'max'
+        """
+        rule = self._root_rule(root_rule)
+        data = self._decoration_data(half_edge_data, edge_data, vertex_data, face_data, check)
+        classes = self._decoration_data(half_edge_classes, edge_classes, vertex_classes, face_classes, check, kind="classes")
+        if key is None:
+            return isomorphism.automorphisms(self._fp, data, classes, root_rule=rule)
+        self._check_key(key, check)
+        return self._keyed_minimisers(self._fp, data, classes, rule, key)[1]
+
+    def automorphism_generators(self, half_edge_data=None, edge_data=None, vertex_data=None, face_data=None,
+                                half_edge_classes=None, edge_classes=None, vertex_classes=None, face_classes=None,
+                                check=True, root_rule="half-edge-fewest+data", key=None):
+        r"""
+        Return generators of the automorphism group of this map with the
+        given decorations.
+
+        The decorations and ``root_rule`` are given as in
+        :meth:`canonical_labelling`: the ``*_data`` matched exactly, the
+        ``*_classes`` up to relabelling. The generators may differ from a
+        ``root_rule`` to another, the group generated does not. The
+        map may be disconnected (see :meth:`automorphisms`); the generators
+        then come from the structure of the group, not from the list of the
+        automorphisms: without ``*_classes`` the group is a product of
+        wreath products over the classes of isomorphic components, and with
+        ``*_classes`` its subgroup preserving the partitions they define,
+        searched by backtracking. The backtracking skips the placements of
+        a component that are exchanged by an automorphism of its copy, so
+        tied copies whose values are all mapped after the first components
+        (`k` isolated edges with one or two class values) take a time
+        polynomial in `k`; it stays exponential in the worst case, as on a
+        graph on the class values given by its edges as isolated edges.
+        This holds under every ``root_rule``: on a
+        disconnected map the generators do not depend on it, and the list of
+        all the automorphisms (of length at least `k!` on `k` isomorphic
+        components) is never computed.
+
+        With a ``key`` (a callable on relabellings, see
+        :meth:`canonical_labelling`), the group is the subgroup of
+        :meth:`automorphisms` with the same ``key``, and the generators are
+        taken from the list of its elements, which is computed in full: one
+        call of ``key`` per automorphism of the whole group (at least `k!`
+        on `k` isomorphic components). An element is kept when it is not in
+        the group generated by those kept so far. The requirement on ``key``
+        is stated in :meth:`canonical_labelling`.
+
+        INPUT:
+
+        - ``half_edge_data``, ``edge_data``, ``vertex_data``, ``face_data``,
+          ``half_edge_classes``, ``edge_classes``, ``vertex_classes``,
+          ``face_classes``, ``check``, ``root_rule``, ``key`` -- as in
+          :meth:`canonical_labelling`
+
+        OUTPUT: a list of automorphisms (as in :meth:`automorphisms`) that
+        generate the group; empty when the group is trivial.
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(fp="(0,8,~7)(1,9,~0)(2,10,~1)(3,11,~2)(4,12,~3)(5,13,~4)(6,14,~5)(7,15,~6)")
+            sage: G = m.automorphism_generators()
+            sage: len(G)
+            1
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~1,~2)")
+            sage: m.automorphism_generators(half_edge_data=[0, 1, 0, 1, 0, 1])
+            [array('i', [2, 3, 4, 5, 0, 1])]
+            sage: m.automorphism_generators(half_edge_data=[0, 1, 0, 1, 0, 2])
+            []
+
+        The two faces decorated by different values, matched exactly or up
+        to relabelling::
+
+            sage: m.automorphism_generators(face_data=[0, 1, 0, 1, 0, 1])
+            [array('i', [2, 3, 4, 5, 0, 1])]
+            sage: m.automorphism_generators(face_classes=[0, 1, 0, 1, 0, 1])
+            [array('i', [1, 0, 3, 2, 5, 4]), array('i', [2, 3, 4, 5, 0, 1])]
+
+        A disconnected map, two edges that may be flipped and swapped (a
+        flip of the first edge and the swap generate the group)::
+
+            sage: OrientedMap(fp="(0)(~0)(1)(~1)").automorphism_generators()
+            [array('i', [1, 0, 2, 3]), array('i', [2, 3, 0, 1])]
+
+        Under the rule ``"edge-max"``::
+
+            sage: OrientedMap(fp="(0)(~0)(1)(~1)").automorphism_generators(root_rule="edge-max")
+            [array('i', [1, 0, 2, 3]), array('i', [2, 3, 0, 1])]
+
+        With a ``key`` marking the edge ``0``, the group of order 2 fixing
+        it::
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~1,~2)")
+            sage: len(m.automorphism_generators(key=lambda r: r[0] // 2))
+            1
+            sage: m.automorphism_generators(key=lambda r: 0 if r[0] // 2 == 0 else 1)
+            [array('i', [1, 0, 3, 2, 5, 4])]
+        """
+        rule = self._root_rule(root_rule)
+        data = self._decoration_data(half_edge_data, edge_data, vertex_data, face_data, check)
+        classes = self._decoration_data(half_edge_classes, edge_classes, vertex_classes, face_classes, check, kind="classes")
+        if key is None:
+            return isomorphism.automorphism_generators(self._fp, data, classes, root_rule=rule)
+        self._check_key(key, check)
+        stabiliser = self._keyed_minimisers(self._fp, data, classes, rule, key)[1]
+        n = len(self._fp)
+        generators = []
+        elements = {tuple(range(n))}
+        for a in stabiliser:
+            if tuple(a) not in elements:
+                generators.append(a)
+                elements = isomorphism_naive._group_closure(generators, n)
+        return generators
+
+    def num_automorphisms(self, half_edge_data=None, edge_data=None, vertex_data=None, face_data=None,
+                          half_edge_classes=None, edge_classes=None, vertex_classes=None, face_classes=None,
+                          check=True, root_rule="half-edge-fewest+data", key=None):
+        r"""
+        Return the order of the automorphism group of this map with the
+        given decorations.
+
+        The decorations and ``root_rule`` are given as in
+        :meth:`canonical_labelling`. Without ``key`` the order is computed
+        without listing the automorphisms on a disconnected map (see
+        :meth:`automorphism_generators`). With a ``key`` it is the number of
+        automorphisms that ``key`` keeps, the length of the list of
+        :meth:`automorphisms` with the same ``key``, which is computed in
+        full (the requirement on ``key`` is stated in
+        :meth:`canonical_labelling`).
+
+        INPUT:
+
+        - ``half_edge_data``, ``edge_data``, ``vertex_data``, ``face_data``,
+          ``half_edge_classes``, ``edge_classes``, ``vertex_classes``,
+          ``face_classes``, ``check``, ``root_rule``, ``key`` -- as in
+          :meth:`canonical_labelling`
+
+        OUTPUT: a Python integer, possibly larger than 64 bits.
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~1,~2)")
+            sage: m.num_automorphisms()
+            6
+            sage: m.num_automorphisms(half_edge_data=[0, 1, 0, 1, 0, 1])
+            3
+            sage: m.num_automorphisms(key=lambda r: r[0] // 2)
+            2
+
+        Eight isolated edges have `2^8 8!` automorphisms, counted at once::
+
+            sage: m = OrientedMap(fp="".join("(%d)(~%d)" % (i, i) for i in range(8)))
+            sage: m.num_automorphisms()
+            10321920
+        """
+        rule = self._root_rule(root_rule)
+        data = self._decoration_data(half_edge_data, edge_data, vertex_data, face_data, check)
+        classes = self._decoration_data(half_edge_classes, edge_classes, vertex_classes, face_classes, check, kind="classes")
+        if key is None:
+            return int(isomorphism.canonical_key(self._fp, data, classes, automorphism_count=True, root_rule=rule)[1])
+        self._check_key(key, check)
+        return len(self._keyed_minimisers(self._fp, data, classes, rule, key)[1])
+
+    def _check_automorphism(self, a):
+        r"""
+        Raise a ``ValueError`` when ``a`` is not an automorphism of this
+        map, without decorations.
+        """
+        n = len(self._fp)
+        if len(a) != n:
+            raise ValueError("an automorphism must have length %d" % n)
+        vp = self._vp
+        fp = self._fp
+        seen = [False] * n
+        for h in range(n):
+            try:
+                x = operator.index(a[h])
+            except TypeError:
+                raise ValueError("an automorphism must be a permutation of the half-edges")
+            if not 0 <= x < n or seen[x]:
+                raise ValueError("an automorphism must be a permutation of the half-edges")
+            seen[x] = True
+        for h in range(n):
+            x = a[h]
+            if (vp[h] == -1) != (vp[x] == -1):
+                raise ValueError("an automorphism must map the active half-edges to active half-edges")
+            if a[h ^ 1] != x ^ 1:
+                raise ValueError("an automorphism must commute with the twin of the half-edges")
+            if vp[h] != -1 and (a[vp[h]] != vp[x] or a[fp[h]] != fp[x]):
+                raise ValueError("an automorphism must commute with the vertex and face permutations")
+            if vp[h] == -1 and vp[h ^ 1] == -1 and x != h:
+                raise ValueError("an automorphism must be the identity on the inactive edges")
+
+    def automorphism_vertex_action(self, a, check=True):
+        r"""
+        Return the permutation of the vertices induced by an automorphism.
+
+        INPUT:
+
+        - ``a`` -- an automorphism of this map, an ``array('i')`` or a list
+          as returned by :meth:`automorphisms`
+
+        - ``check`` -- boolean (default ``True``); whether to check that
+          ``a`` is an automorphism of this map without decorations (length,
+          permutation of the half-edges, commutation with the vertex and
+          face permutations); a ``ValueError`` is raised otherwise
+
+        OUTPUT: an ``array('i')`` whose entry ``i`` is the index of the image
+        of ``self.vertices()[i]``, that is
+        ``self.half_edge_to_vertex()[a[self.vertices()[i][0]]]``.
+
+        .. SEEALSO::
+
+            :meth:`automorphism_face_action`, :meth:`vertices`
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~2,~1)")
+            sage: m.vertices()
+            [[0, 5], [1, 2], [3, 4]]
+            sage: m.automorphism_vertex_action([1, 0, 5, 4, 3, 2])
+            array('i', [1, 0, 2])
+            sage: m.automorphism_vertex_action([2, 3, 4, 5, 0, 1])
+            array('i', [1, 2, 0])
+            sage: m.automorphism_vertex_action([5, 4, 3, 2, 1, 0])
+            array('i', [0, 2, 1])
+            sage: len({tuple(m.automorphism_vertex_action(a)) for a in m.automorphisms()})
+            6
+
+        A permutation of the half-edges that is not an automorphism::
+
+            sage: m.automorphism_vertex_action([0, 1, 4, 5, 2, 3])
+            Traceback (most recent call last):
+            ...
+            ValueError: an automorphism must commute with the vertex and face permutations
+
+        TESTS:
+
+        The empty map has one vertex::
+
+            sage: OrientedMap("").automorphism_vertex_action([])
+            array('i', [0])
+            sage: m.automorphism_vertex_action([0, 1, 2])
+            Traceback (most recent call last):
+            ...
+            ValueError: an automorphism must have length 6
+        """
+        if check:
+            self._check_automorphism(a)
+        if not self._vp:
+            return array('i', [0])
+        to_vertex = self.half_edge_to_vertex()
+        return array('i', [to_vertex[a[v[0]]] for v in self.vertices()])
+
+    def automorphism_face_action(self, a, check=True):
+        r"""
+        Return the permutation of the faces induced by an automorphism.
+
+        INPUT:
+
+        - ``a`` -- an automorphism of this map, an ``array('i')`` or a list
+          as returned by :meth:`automorphisms`
+
+        - ``check`` -- boolean (default ``True``); whether to check that
+          ``a`` is an automorphism of this map without decorations (length,
+          permutation of the half-edges, commutation with the vertex and
+          face permutations); a ``ValueError`` is raised otherwise
+
+        OUTPUT: an ``array('i')`` whose entry ``i`` is the index of the image
+        of ``self.faces()[i]``, that is
+        ``self.half_edge_to_face()[a[self.faces()[i][0]]]``.
+
+        .. SEEALSO::
+
+            :meth:`automorphism_vertex_action`, :meth:`faces`
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~2,~1)")
+            sage: m.faces()
+            [[0, 2, 4], [1, 5, 3]]
+            sage: m.automorphism_face_action([1, 0, 5, 4, 3, 2])
+            array('i', [1, 0])
+            sage: m.automorphism_face_action([2, 3, 4, 5, 0, 1])
+            array('i', [0, 1])
+            sage: m.automorphism_face_action([5, 4, 3, 2, 1, 0])
+            array('i', [1, 0])
+            sage: m.automorphism_face_action([0, 1, 4, 5, 2, 3])
+            Traceback (most recent call last):
+            ...
+            ValueError: an automorphism must commute with the vertex and face permutations
+
+        TESTS:
+
+        The empty map has one face::
+
+            sage: OrientedMap("").automorphism_face_action([])
+            array('i', [0])
+        """
+        if check:
+            self._check_automorphism(a)
+        if not self._vp:
+            return array('i', [0])
+        to_face = self.half_edge_to_face()
+        return array('i', [to_face[a[f[0]]] for f in self.faces()])
+
+    def canonical_roots(self, half_edge_data=None, edge_data=None, vertex_data=None, face_data=None,
+                        half_edge_classes=None, edge_classes=None, vertex_classes=None, face_classes=None,
+                        check=True, root_rule="half-edge-fewest+data", key=None):
+        r"""
+        Return the half-edges that some minimiser of the canonical key
+        labels ``0``.
+
+        The decorations and ``root_rule`` are given as in
+        :meth:`canonical_labelling`. The relabellings reaching the minimal
+        canonical key are the ``r0 ∘ a`` for ``a`` in
+        :meth:`automorphisms`; this is the orbit of the root of ``r0`` (the
+        half-edge labelled ``0``) under the automorphisms. McKay's
+        augmentation keeps the augmentation by a half-edge ``h`` when ``h``
+        is in this list.
+
+        Without ``key`` the orbit is the breadth-first closure of the root
+        under :meth:`automorphism_generators`, which does not list the
+        automorphisms (`2^k k!` on `k` isolated edges).
+
+        INPUT:
+
+        - ``half_edge_data``, ``edge_data``, ``vertex_data``, ``face_data``,
+          ``half_edge_classes``, ``edge_classes``, ``vertex_classes``,
+          ``face_classes``, ``check``, ``root_rule`` -- as in
+          :meth:`canonical_labelling`
+
+        - ``key`` -- optional; a callable on relabellings as in
+          :meth:`canonical_labelling`: only the minimisers of smallest value
+          of ``key`` are considered, and the automorphisms kept are those of
+          :meth:`automorphisms` with ``key``. It is called once per
+          automorphism, on the full list of automorphisms (at least `k!` on
+          `k` isomorphic components). ``key(r)`` must depend only on the map
+          with its decorations relabelled by ``r``, as explained in
+          :meth:`canonical_labelling`.
+
+        OUTPUT: the sorted list of the half-edges, empty for the empty map.
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~1,~2)")
+            sage: m.canonical_roots()
+            [0, 1, 2, 3, 4, 5]
+            sage: m.canonical_roots(half_edge_data=[0, 1, 0, 1, 0, 2])
+            [5]
+            sage: m.canonical_roots(half_edge_data=[0, 1, 0, 1, 0, 1])
+            [1, 3, 5]
+
+        With a ``key`` that marks the edge ``0``, the roots are the
+        half-edges of the marked edge::
+
+            sage: m.canonical_roots(key=lambda r: r[0] // 2)
+            [0, 1]
 
         TESTS::
 
-            sage: from veerer import Triangulation, VeeringTriangulation
-            sage: from veerer.permutation import perm_random_centralizer
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~2,~1)(3)")
+            sage: m.canonical_roots()
+            [6]
+            sage: m = OrientedMap(fp="(0)(~0)(1)(~1)")
+            sage: m.canonical_roots()
+            [0, 1, 2, 3]
+            sage: m.canonical_roots(face_classes=[0, 1, 1, 0])
+            [0, 1, 2, 3]
+            sage: OrientedMap(fp="(0,1,2)(~0,~1,~2)").canonical_roots(key=3)
+            Traceback (most recent call last):
+            ...
+            TypeError: key must be callable
 
-            sage: T = Triangulation("(0,5,1)(~0,4,2)(~1,~2,~4)(3,6,~5)", mutable=True)
-            sage: TT = T.copy()
-            sage: for _ in range(10):
-            ....:     rel = perm_random_centralizer(TT.edge_permutation())
-            ....:     TT.relabel(rel)
-            ....:     assert T.is_isomorphic(TT)
+        Eight isolated edges, whose full group has `2^8 8! = 10321920`
+        elements (the orbit is computed from the generators)::
 
-            sage: fp = "(0,~1,2)(~0,1,~3)(4,~5,3)(~4,6,~2)(7,~6,8)(~7,5,~9)(10,~11,9)(~10,11,~8)"
-            sage: cols = "BRBBBRRBBBBR"
-            sage: V = VeeringTriangulation(fp, cols, mutable=True)
-            sage: W = V.copy()
-            sage: p = perm_random_centralizer(V.edge_permutation())
-            sage: W.relabel(p)
-            sage: assert V.is_isomorphic(W) is True
-            sage: ans, cert = V.is_isomorphic(W, True)
-            sage: V.relabel(cert)
-            sage: assert V == W
+            sage: m = OrientedMap(fp="".join("(%d)(~%d)" % (i, i) for i in range(8)))
+            sage: len(m.canonical_roots())
+            16
         """
-        if type(self) is not type(other):
-            raise TypeError("can only check isomorphisms between identical types")
+        rule = self._root_rule(root_rule)
+        data = self._decoration_data(half_edge_data, edge_data, vertex_data, face_data, check)
+        classes = self._decoration_data(half_edge_classes, edge_classes, vertex_classes, face_classes, check, kind="classes")
+        if key is None:
+            r = isomorphism.canonical_labelling(self._fp, data, classes, root_rule=rule)
+            if len(r) == 0 or 0 not in r:
+                return []
+            root = r.index(0)
+            generators = isomorphism.automorphism_generators(self._fp, data, classes, root_rule=rule)
+            orbit = {root}
+            queue = [root]
+            for h in queue:
+                for g in generators:
+                    x = g[h]
+                    if x not in orbit:
+                        orbit.add(x)
+                        queue.append(x)
+            return sorted(orbit)
+        self._check_key(key, check)
+        r, stabiliser, _ = self._keyed_minimisers(self._fp, data, classes, rule, key)
+        if len(r) == 0 or 0 not in r:
+            return []
+        root = r.index(0)
+        return sorted({a[root] for a in stabiliser})
 
-        if self._non_isom_easy(other):
-            return (False, None) if certificate else False
+    def is_isomorphic(self, other, certificate=False, half_edge_data=None, edge_data=None, vertex_data=None, face_data=None,
+                      half_edge_classes=None, edge_classes=None, vertex_classes=None, face_classes=None,
+                      check=True, root_rule="half-edge-fewest+data", key=None):
+        r"""
+        Return whether this map is isomorphic to ``other`` with the given
+        decorations.
 
-        r1, fp1, half_edges_data1, edges_data1 = self.best_relabelling()
-        r2, fp2, half_edges_data2, edges_data2 = other.best_relabelling()
+        The ``*_data`` decorations are matched exactly, the ``*_classes``
+        decorations up to relabelling (see :meth:`canonical_labelling`).
+        The maps may be disconnected: their components are matched with
+        each other, and a ``*_classes`` decoration up to one bijection of
+        its values for all the components together.
 
-        if fp1 != fp2 or half_edges_data1 != half_edges_data2 or edges_data1 != edges_data2:
-            return (False, None) if certificate else False
-        elif certificate:
-            return (True, perm_compose(r1, perm_invert(r2)))
+        INPUT:
+
+        - ``other`` -- an :class:`OrientedMap`
+
+        - ``certificate`` -- boolean (default ``False``); whether to also
+          return an isomorphism
+
+        - ``half_edge_data``, ``edge_data``, ``vertex_data``, ``face_data``
+          -- optional; each a pair ``(decoration of self, decoration of
+          other)``, the decorations as in :meth:`canonical_labelling`
+
+        - ``half_edge_classes``, ``edge_classes``, ``vertex_classes``,
+          ``face_classes`` -- optional; each a pair ``(decoration of self,
+          decoration of other)``, the decorations as in
+          :meth:`canonical_labelling`, matched up to relabelling: an
+          isomorphism ``r`` preserves the pair ``(c, c')`` when there is a
+          bijection ``s`` of values with ``c'[r[h]] == s(c[h])`` for every
+          active half-edge ``h``
+
+        - ``check`` -- boolean (default ``True``); whether to check the
+          decorations
+
+        - ``root_rule`` -- string (default ``"half-edge-fewest+data"``); the
+          half-edges tried as roots in both maps, as in :meth:`canonical_labelling`; the
+          verdict does not depend on it, the isomorphism returned may
+          differ from a rule to another
+
+        - ``key`` -- optional; a pair ``(key of self, key of other)`` of
+          callables, as in :meth:`canonical_labelling`; given for one map
+          only, a ``ValueError`` is raised. The maps are isomorphic when
+          their canonical forms followed by the value of ``key`` on their
+          labellings of smallest ``key`` value are equal. This calls ``key``
+          once per automorphism of each map, on the full list of
+          automorphisms (at least `k!` on `k` isomorphic components). Each
+          callable must satisfy the requirement stated in
+          :meth:`canonical_labelling`, on its own map.
+
+        Every decoration, ``*_data`` or ``*_classes``, and ``key`` is a pair
+        ``(of self, of other)``: the two maps have their own labels, so one
+        array cannot serve both.
+
+        A ``*_data`` decoration given for one map only (``None`` for the
+        other) makes the maps not isomorphic. A ``*_classes`` decoration
+        must be given for both maps or for none (with the same number of
+        arrays for ``half_edge_classes``); otherwise a ``ValueError`` is
+        raised.
+
+        OUTPUT: a boolean, or with ``certificate=True`` a pair ``(True, r)``
+        or ``(False, None)``. The isomorphism ``r`` is an ``array('i')`` that
+        sends each half-edge of this map to its image in ``other``: when
+        both maps have the same number of half-edge labels, this map
+        relabelled by ``r`` (see :meth:`relabel`) equals ``other``; otherwise
+        ``r`` is ``-1`` on the inactive edges.
+
+        EXAMPLES::
+
+            sage: from combisurf import OrientedMap
+            sage: m1 = OrientedMap(fp="(0,1,2)(~0,~2,~1)")
+            sage: m2 = OrientedMap(fp="(0,2,1)(~0,~1,~2)")
+            sage: m3 = OrientedMap(fp="(0,1,2)(~0,~1,~2)")
+            sage: m1.is_isomorphic(m2)
+            True
+            sage: m1.is_isomorphic(m3)
+            False
+            sage: m1.is_isomorphic(m3, certificate=True)
+            (False, None)
+            sage: ok, r = m1.is_isomorphic(m2, certificate=True)
+            sage: r
+            array('i', [0, 1, 4, 5, 2, 3])
+            sage: mm = m1.copy(mutable=True)
+            sage: mm.relabel(r)
+            sage: mm == m2
+            True
+
+        With decorations, given as pairs::
+
+            sage: m1.is_isomorphic(m2, edge_data=([0, 0, 1], [0, 1, 0]))
+            True
+            sage: m1.is_isomorphic(m2, edge_data=([0, 0, 1], [0, 1, 1]))
+            False
+
+        Two decorations of the faces of ``m3`` that differ by the names of
+        their values: not isomorphic when matched exactly, isomorphic up to
+        relabelling::
+
+            sage: m3.is_isomorphic(m3, face_data=([0, 1, 0, 1, 0, 1], [1, 0, 1, 0, 1, 0]))
+            True
+            sage: m3.is_isomorphic(m3, face_data=([0, 1, 0, 1, 0, 1], [7, 3, 7, 3, 7, 3]))
+            False
+            sage: m3.is_isomorphic(m3, face_classes=([0, 1, 0, 1, 0, 1], [7, 3, 7, 3, 7, 3]), certificate=True)
+            (True, array('i', [0, 1, 2, 3, 4, 5]))
+
+        Classes must match as partitions::
+
+            sage: m1.is_isomorphic(m2, edge_classes=([0, 0, 1], [5, 2, 5]))
+            True
+            sage: m1.is_isomorphic(m2, edge_classes=([0, 0, 1], [5, 2, 3]))
+            False
+
+        Disconnected maps: a disjoint union of two triangles and an edge
+        with two faces of degree 1 against the same union relabelled, and
+        against a union with another triangle::
+
+            sage: m = OrientedMap(fp="(0,1,2)(~0,~2,~1)(3,4,5)(~3,~5,~4)(6)(~6)")
+            sage: m4 = OrientedMap(fp="(0)(~0)(1,3,2)(~1,~2,~3)(4,5,6)(~4,~6,~5)")
+            sage: ok, r = m.is_isomorphic(m4, certificate=True)
+            sage: r
+            array('i', [2, 3, 6, 7, 4, 5, 8, 9, 10, 11, 12, 13, 0, 1])
+            sage: mm = m.copy(mutable=True)
+            sage: mm.relabel(r)
+            sage: mm == m4
+            True
+            sage: m.is_isomorphic(OrientedMap(fp="(0)(~0)(1,2,3)(~1,~2,~3)(4,5,6)(~4,~6,~5)"))
+            False
+
+        Classes may tie the components together: the two edges of
+        ``(0)(~0)(1)(~1)`` with the faces ``(0)`` and ``(1)`` paired, and
+        with the faces ``(0)`` and ``(~1)`` paired, are isomorphic; with
+        the faces ``(1)`` and ``(~1)`` paired, they are not::
+
+            sage: m = OrientedMap(fp="(0)(~0)(1)(~1)")
+            sage: m.is_isomorphic(m, face_classes=([0, 1, 0, 1], [0, 1, 1, 0]), certificate=True)
+            (True, array('i', [0, 1, 3, 2]))
+            sage: m.is_isomorphic(m, face_classes=([0, 1, 0, 1], [0, 1, 2, 2]))
+            False
+
+        Under the rule ``"edge-max"``::
+
+            sage: m1.is_isomorphic(m2, certificate=True, root_rule="edge-max")
+            (True, array('i', [0, 1, 4, 5, 2, 3]))
+            sage: m1.is_isomorphic(m3, root_rule="edge-max")
+            False
+            sage: m1.is_isomorphic(m2, root_rule="edge")
+            Traceback (most recent call last):
+            ...
+            ValueError: root_rule must be one of 'all', 'half-edge-max', 'half-edge-fewest', 'edge-max', 'edge-fewest', 'half-edge-max+data', 'half-edge-fewest+data', 'edge-max+data', 'edge-fewest+data', got 'edge'
+
+        With a ``key`` for each map, here the label of the edge ``0``
+        (the edge ``0`` of the first map against the edge ``1`` of the
+        second): the isomorphism returned sends the edge ``0`` to the edge
+        ``1``; keys whose minimal values differ give ``False``::
+
+            sage: key = lambda r: r[0] // 2
+            sage: m3.is_isomorphic(m3, key=(key, key))
+            True
+            sage: m3.is_isomorphic(m3, key=(key, lambda r: r[2] // 2), certificate=True)
+            (True, array('i', [2, 3, 4, 5, 0, 1]))
+            sage: m3.is_isomorphic(m3, key=(key, lambda r: r[0] // 2 + 1))
+            False
+            sage: m3.is_isomorphic(m3, key=(key, None))
+            Traceback (most recent call last):
+            ...
+            ValueError: key must be given for both maps or for none
+
+        TESTS::
+
+            sage: m1.is_isomorphic(m2, edge_data=[0, 0, 1])
+            Traceback (most recent call last):
+            ...
+            ValueError: edge_data must be a pair (of self, of other)
+            sage: m1.is_isomorphic(m2, edge_data=[0, 1])
+            Traceback (most recent call last):
+            ...
+            ValueError: edge_data must be a pair (of self, of other) of sequences or None
+            sage: m1.is_isomorphic(m2, edge_data=(None, [0, 0, 1]))
+            False
+            sage: m1.is_isomorphic(m2, face_classes=[0, 1, 0, 1, 0, 1])
+            Traceback (most recent call last):
+            ...
+            ValueError: face_classes must be a pair (of self, of other)
+            sage: m1.is_isomorphic(m2, half_edge_classes=[0, 1])
+            Traceback (most recent call last):
+            ...
+            ValueError: half_edge_classes must be a pair (of self, of other) of sequences or None
+            sage: m1.is_isomorphic(m2, edge_data=([0, 0, 0], None), face_data=(None, [0] * 6))
+            False
+            sage: m1.is_isomorphic(m2, half_edge_data=(([0] * 6, [1] * 6), [0] * 6))
+            False
+            sage: m1.is_isomorphic(m2, edge_classes=([0, 0, 1], None))
+            Traceback (most recent call last):
+            ...
+            ValueError: edge_classes must be given for both maps or for none, with the same number of arrays
+            sage: m1.is_isomorphic(m2, edge_classes=([0, 0, 0], None), face_classes=(None, [0] * 6))
+            Traceback (most recent call last):
+            ...
+            ValueError: edge_classes must be given for both maps or for none, with the same number of arrays
+            sage: m1.is_isomorphic(m2, half_edge_classes=(([0] * 6, [1] * 6), [0] * 6))
+            Traceback (most recent call last):
+            ...
+            ValueError: half_edge_classes must be given for both maps or for none, with the same number of arrays
+            sage: m1.is_isomorphic(m2, edge_classes=([0, 0, 1], [0, 1]))
+            Traceback (most recent call last):
+            ...
+            ValueError: edge_classes must have length 3
+            sage: m1.is_isomorphic("(0,1,2)")
+            Traceback (most recent call last):
+            ...
+            TypeError: other must be an OrientedMap
+            sage: from combisurf import ColoredOrientedMap
+            sage: m_coloured = ColoredOrientedMap(fp="(0,1,2)(~0,~2,~1)", ecolors=[0, 1, 1])
+            sage: m1.is_isomorphic(m_coloured)
+            Traceback (most recent call last):
+            ...
+            NotImplementedError: colours are not supported yet
+        """
+        rule = self._root_rule(root_rule)
+        if not isinstance(other, OrientedMap):
+            raise TypeError("other must be an OrientedMap")
+        from combisurf import ColoredOrientedMap
+        if isinstance(other, ColoredOrientedMap):
+            raise NotImplementedError("colours are not supported yet")
+        pairs = {'half_edge_data': half_edge_data, 'edge_data': edge_data,
+                 'vertex_data': vertex_data, 'face_data': face_data,
+                 'half_edge_classes': half_edge_classes, 'edge_classes': edge_classes,
+                 'vertex_classes': vertex_classes, 'face_classes': face_classes}
+        for name, value in pairs.items():
+            if value is None:
+                pairs[name] = (None, None)
+            elif not isinstance(value, (tuple, list)) or len(value) != 2:
+                raise ValueError("{} must be a pair (of self, of other)".format(name))
+            elif check and not all(x is None or (hasattr(x, '__len__') and hasattr(x, '__getitem__') and not isinstance(x, str)) for x in value):
+                raise ValueError("{} must be a pair (of self, of other) of sequences or None".format(name))
+        # each keyword is converted on its own: comparing only the total
+        # numbers of arrays would let a decoration missing on one side be
+        # offset by another keyword missing on the other side
+        decorations = {'data': ([], []), 'classes': ([], [])}
+        one_sided = False
+        for kind in ('data', 'classes'):
+            for cell in ('half_edge', 'edge', 'vertex', 'face'):
+                name = cell + '_' + kind
+                d1, d2 = pairs[name]
+                keyword = cell + '_data'
+                a1 = self._decoration_data(**{keyword: d1}, check=check, kind=kind)
+                a2 = other._decoration_data(**{keyword: d2}, check=check, kind=kind)
+                if len(a1) != len(a2):
+                    if kind == 'classes':
+                        raise ValueError("{} must be given for both maps or for none, with the same number of arrays".format(name))
+                    one_sided = True
+                decorations[kind][0].extend(a1)
+                decorations[kind][1].extend(a2)
+        if key is not None:
+            if not isinstance(key, (tuple, list)) or len(key) != 2:
+                raise ValueError("key must be a pair (of self, of other)")
+            if (key[0] is None) != (key[1] is None):
+                raise ValueError("key must be given for both maps or for none")
+            if key[0] is None:
+                key = None
+            elif check and not all(callable(k) for k in key):
+                raise TypeError("key must be a pair of callables")
+        if one_sided:
+            r = None
+        elif key is not None:
+            (data1, data2), (classes1, classes2) = decorations['data'], decorations['classes']
+            r = self._keyed_isomorphism(other, tuple(data1), tuple(data2), tuple(classes1), tuple(classes2), rule, key)
         else:
-            return True
+            (data1, data2), (classes1, classes2) = decorations['data'], decorations['classes']
+            r = isomorphism.isomorphism(self._fp, tuple(data1), other._fp, tuple(data2),
+                                        tuple(classes1), tuple(classes2), root_rule=rule)
+        if certificate:
+            return (r is not None, r)
+        return r is not None
 
     def dual(self, mutable=None, check=True):
         r"""
@@ -2907,8 +5515,7 @@ class OrientedMap:
         self._fp[oh2] = -1
         self._fp[oh3] = -1
 
-        remove_trailing_minus_ones(self._fp)
-        remove_trailing_minus_ones(self._vp)
+        self._clear_trailing_edges()
 
     def disjoint_union(self, *others, check=True):
         r"""
@@ -2946,6 +5553,7 @@ class OrientedMap:
 
             sage: from combisurf import OrientedMap
             sage: M = OrientedMap(vp=[0, 2, 1, 4, 3, 5], mutable=True)
+            sage: M.merge_vertices(0, 2, 5)
             sage: M
             OrientedMap("(0,~0,1,~2)(~1,2)", "(0)(~0,~2,~1)(1,2)")
         """
@@ -3004,16 +5612,16 @@ class OrientedMap:
 
         oh = self._ep(h)
         pre_h = self._fp[oh]
-    
+
         self._vp[pre_h] = self._vp[h]
         if c >= 0:
             self._vp[h] = self._vp[c]
-            self._vp[c] = h    
-            self._fp[oh] = c           
+            self._vp[c] = h
+            self._fp[oh] = c
         else:
-            self._vp[h] = h            
+            self._vp[h] = h
             self._fp[oh] = h
-        self._fp[self._ep(self._vp[h])] = h 
+        self._fp[self._ep(self._vp[h])] = h
         self._fp[self._ep(self._vp[pre_h])] = pre_h
 
 
@@ -3051,4 +5659,3 @@ class OrientedMap:
 # - add_edge(h1, h2=None, h=None): if h2=None => folded and h1=h2 => loop (h is the new name)
 # - glue(h1, h2)
 # - union(m1, m2, m3, ...): disjoint union
-

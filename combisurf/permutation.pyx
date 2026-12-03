@@ -1,3 +1,5 @@
+# distutils: sources = combisurf/src/perm.c
+# distutils: include_dirs = combisurf/src
 r"""
 Partial permutations on `\{0, 1, ..., n-1\}`.
 
@@ -11,14 +13,12 @@ TODO:
 - There are several functions that return a list of lists
   that could be encoded in a more compact form. Namely
   this only requires two attributes ``content`` and ``bounds``
-  where each list is a slice content[bouds[i]:bounds[i+1]].
+  where each list is a slice content[bounds[i]:bounds[i+1]].
 """
 # ****************************************************************************
 #  This file is part of combisurf
 #
-#       Copyright (C) 2018 Mark Bell
-#                     2018-2026 Vincent Delecroix
-#                     2018 Saul Schleimer
+#       Copyright (C) 2026 Vincent Delecroix
 #
 #  This program is free software; you can redistribute it and/or
 #  modify it under the terms of the GNU General Public License
@@ -38,35 +38,12 @@ TODO:
 from cpython cimport array
 from math import log
 
-import sage.all
+import sage.all  # no-cython-lint
 from sage.misc.prandom import shuffle, randint
 from sage.arith.functions import lcm
 
-
-cpdef Py_hash_t array_hash(int[:] a):
-    cdef Py_hash_t acc
-
-    cdef Py_hash_t _PyTuple_HASH_XXPRIME_1 = <Py_hash_t>11400714785074694791ULL
-    cdef Py_hash_t _PyTuple_HASH_XXPRIME_2 = <Py_hash_t>14029467366897019727ULL
-    cdef Py_hash_t _PyTuple_HASH_XXPRIME_5 = <Py_hash_t>2870177450012600261ULL
-
-    cdef Py_ssize_t lane
-    cdef Py_ssize_t l = len(a)
-    cdef Py_ssize_t i
-
-    acc = _PyTuple_HASH_XXPRIME_5;
-    for i in range(l):
-        lane = a[i]
-        acc += lane * _PyTuple_HASH_XXPRIME_2
-        acc = ((acc << 31) | (acc >> 33))
-        acc *= _PyTuple_HASH_XXPRIME_1
-
-    acc += l ^ (_PyTuple_HASH_XXPRIME_5 ^ 3527539UL)
-
-    if acc == <Py_hash_t> - 1:
-        acc = 1546275796
-
-    return acc
+from combisurf.misc cimport str_to_int
+from combisurf.perm cimport _perm_check, _perm_id, _perm_dense_cycles
 
 
 def argmin(l):
@@ -152,11 +129,22 @@ def least_rotation(S):
 
 def perm_check(l, int n=-1, involution=None):
     r"""
-    Checks that ``l`` is a partial permutation of `\{0, 1, ..., n-1\}`.
+    Return whether ``l`` is a partial injection of `\{0, 1, ..., n-1\}`.
+
+    The result is ``True`` when ``l`` is an ``array('i')`` whose first ``n``
+    values are ``-1`` or in ``range(n)``, the values other than ``-1``
+    pairwise distinct, as checked by the C function :c:func:`_perm_check`,
+    and ``False`` otherwise (an object that is not an ``array('i')``
+    included); an active point may be sent to an inactive one.
 
     INPUT:
 
-    - ``n`` - integer (optional)
+    - ``l`` -- an object
+
+    - ``n`` -- integer (default: ``len(l)``)
+
+    - ``involution`` -- an ``array('i')`` or ``None`` (default); if given,
+      ``l`` must also commute with it on ``range(n)``
 
     EXAMPLES::
 
@@ -173,6 +161,8 @@ def perm_check(l, int n=-1, involution=None):
         True
 
         sage: perm_check(array('i', [1,0,-1,-1,-1]), 2)
+        True
+        sage: perm_check(array('i', [-1, 0]))
         True
 
     Bad permutations::
@@ -191,7 +181,7 @@ def perm_check(l, int n=-1, involution=None):
         sage: perm_check(array('i', [1,0,2]), involution=array('i', [2,1,0]))
         False
     """
-    if not isinstance(l, array.array):
+    if not isinstance(l, array.array) or l.typecode != 'i':
         return False
     if n == -1:
         n = len(l)
@@ -199,13 +189,9 @@ def perm_check(l, int n=-1, involution=None):
         if len(l) < n:
             return False
 
-    seen = [False] * n
-    for i in range(n):
-        if l[i] == -1:
-            continue
-        if l[i] < 0 or l[i] >= n or seen[l[i]]:
-            return False
-        seen[l[i]] = True
+    cdef array.array seen = array.clone(l, max(n, 0), False)
+    if _perm_check((<array.array> l).data.as_ints, n, seen.data.as_ints) < 0:
+        return False
 
     if involution is not None:
         for i in range(n):
@@ -213,6 +199,26 @@ def perm_check(l, int n=-1, involution=None):
                 return False
 
     return True
+
+
+def perm_trim(array.array p):
+    r"""
+    Clear trailing `-1` from the array ``p`` inplace.
+
+    EXAMPLES::
+
+        sage: from combisurf.permutation import perm_init, perm_trim
+        sage: p = perm_init([3, 1, 0, 2, -1])
+        sage: p
+        array('i', [3, 1, 0, 2, -1])
+        sage: perm_trim(p)
+        sage: p
+        array('i', [3, 1, 0, 2])
+    """
+    cdef int n = len(p) - 1
+    while n >= 0 and p.data.as_ints[n] == -1:
+        n -= 1
+    array.resize(p, n + 1)
 
 
 def perm_id(int n):
@@ -226,7 +232,11 @@ def perm_id(int n):
         sage: perm_id(4)
         array('i', [0, 1, 2, 3])
     """
-    return array.array('i', range(n))
+    if n <= 0:
+        return array.array('i')
+    cdef array.array res = array.clone(array.array('i'), n, False)
+    _perm_id(res.data.as_ints, n)
+    return res
 
 
 def perm_init(data, int n=-1, edge_like=False, partial=False):
@@ -293,7 +303,7 @@ def perm_init(data, int n=-1, edge_like=False, partial=False):
                 return array.array('i', [])
         elif isinstance(data[0], (tuple, list)):
             return perm_from_cycles(data, n=n, edge_like=False, partial=partial)
-        elif n == -1 or (len(data) == n):
+        elif n == -1 or len(data) == n:
             return array.array('i', data)
         else:
             raise ValueError("invalid arguments (data={} n={})".format(data, n))
@@ -384,32 +394,6 @@ def perm_from_cycles(t, int n=-1, edge_like=False, partial=False):
     return res
 
 
-def str_to_int(c):
-    r"""
-    Return a Python integer corresponding to the string ``c`` possibly starting with ``"~"``
-
-    EXAMPLES::
-
-        sage: from combisurf.permutation import str_to_int
-        sage: str_to_int("3")
-        3
-        sage: str_to_int("~2")
-        -3
-    """
-    if not isinstance(c, str):
-        raise TypeError(f"c must be a string (got {type(c).__name__})")
-    if not c:
-        raise ValueError("empty string")
-    if c[0] == "~":
-        c1 = c[1:]
-        if not c1:
-            raise ValueError(f"invalid string c (={c}) to initialize a half-edge")
-        return ~int(c1)
-    elif not c:
-        raise ValueError(f"invalid string c (={c}) to initialize a half-edge")
-    return int(c)
-
-
 def str_to_cycles(s):
     """
     Return a list of cycles from a string.
@@ -420,7 +404,7 @@ def str_to_cycles(s):
         sage: str_to_cycles("(0,1)(3,2)")
         [[0, 1], [3, 2]]
 
-    An integer ``i`` preceeded by a ``"~"`` is interpreted as ``-i-1``::
+    An integer ``i`` preceded by a ``"~"`` is interpreted as ``-i-1``::
 
         sage: str_to_cycles("(0,1,2)(~0,~1,~2)")
         [[0, 1, 2], [-1, -2, -3]]
@@ -428,7 +412,11 @@ def str_to_cycles(s):
     if not isinstance(s, str):
         raise TypeError(f"s must be a string (got {type(s).__name__})")
     r = []
-    for c_str in s[1:-1].split(')('):
+    if not s:
+        return r
+    if not s.startswith("(") or not s.endswith(")"):
+        raise ValueError("invalid string to initialize a permutation")
+    for c_str in s[1:len(s)-1].split(")("):
         if not c_str:
             continue
         r.append([str_to_int(c) for c in c_str.replace(' ', '').split(',')])
@@ -707,31 +695,179 @@ def perm_is_one(array.array p, int n=-1):
 
 def perm_dense_cycles(array.array p, int n=-1):
     r"""
+    Return an array of length ``n`` labelling each of the first ``n`` points of
+    ``p`` by the index of the cycle it belongs to.
+
+    The cycles are numbered by consecutive integers starting from zero,
+    following the order in which they are met while scanning the points
+    ``0, 1, ..., n - 1``. Inactive points, encoded by ``-1`` in ``p``, get the
+    label ``-1``.
+
+    INPUT:
+
+    - ``p`` -- a permutation
+
+    - ``n`` -- (default: ``-1``) only use the first ``n`` points of ``p``; if
+      ``-1`` use them all. It must lie between ``0`` and ``len(p)``, and ``p``
+      must map ``[0, n)`` to itself, since a cycle leaving that range has no
+      label to be given; a ``ValueError`` is raised otherwise.
+
     EXAMPLES::
 
         sage: from array import array
         sage: from combisurf.permutation import perm_dense_cycles
 
-        sage: perm_dense_cycles(array('i', [1,2,0]))
-        array('i', [0, 0, 0])
+        sage: p = array('i', [1,3,4,0,5,7,6,2])
+        sage: perm_dense_cycles(p)
+        array('i', [0, 0, 1, 0, 1, 1, 2, 1])
 
-        sage: perm_dense_cycles(array('i', [0,2,1]))
-        array('i', [0, 1, 1])
+    The same array could also be constructed from :func:`perm_cycles` as
+    follows::
 
-        sage: perm_dense_cycles(array('i', [2,1,0]))
-        array('i', [0, 1, 0])
+        sage: from combisurf.permutation import perm_cycles
+        sage: perm_cycles(p)
+        [[0, 1, 3], [2, 4, 5, 7], [6]]
+        sage: ans = array('i', [-1] * 8)
+        sage: for i, c in enumerate(perm_cycles(p)):
+        ....:     for j in c:
+        ....:         ans[j] = i
+        sage: ans
+        array('i', [0, 0, 1, 0, 1, 1, 2, 1])
+
+    The labels are consecutive, whatever the position of the cycles::
+
+        sage: perm_dense_cycles(array('i', [1,0,3,2,5,4]))
+        array('i', [0, 0, 1, 1, 2, 2])
+
+    Inactive points, encoded by ``-1``, get the label ``-1`` and are not
+    counted::
+
+        sage: perm_dense_cycles(array('i', [1,0,-1,4,3]))
+        array('i', [0, 0, -1, 1, 1])
+        sage: perm_dense_cycles(array('i', [2,-1,0]))
+        array('i', [0, -1, 0])
+
+    TESTS:
+
+    With ``n`` only the first ``n`` points are scanned, and they must be
+    stable under ``p``::
+
+        sage: perm_dense_cycles(array('i', [1,0,3,2]), 2)
+        array('i', [0, 0])
+        sage: perm_dense_cycles(array('i', [1,0,3,2]), 0)
+        array('i')
+        sage: perm_dense_cycles(array('i', [3,1,2,0]), 2)
+        Traceback (most recent call last):
+        ...
+        ValueError: p does not map [0, 2) to itself
+        sage: perm_dense_cycles(array('i', [1,0,3,2]), 9)
+        Traceback (most recent call last):
+        ...
+        ValueError: n (=9) must be between 0 and len(p) (=4)
+
+    .. SEEALSO::
+
+        :func:`perm_cycles`
     """
     if n == -1:
         n = len(p)
+    elif n < 0 or n > len(p):
+        raise ValueError(f"n (={n}) must be between 0 and len(p) (={len(p)})")
+
+    cdef array.array res = array.clone(p, n, False)
+    if _perm_dense_cycles(res.data.as_ints, NULL, p.data.as_ints, n) < 0:
+        raise ValueError(f"p does not map [0, {n}) to itself")
+    return res
+
+
+def perm_dense_cycle_positions(array.array p, int n=-1):
+    r"""
+    Return an integral array of length ``n`` whose element at index ``i`` is the
+    position of ``i`` in its cycle.
+
+    A cycle is read from the smallest point it contains, which is the one at
+    position zero, in the order given by ``p``. Inactive points, encoded by
+    ``-1`` in ``p``, get the value ``-1``.
+
+    INPUT:
+
+    - ``p`` -- a permutation
+
+    - ``n`` -- (default: ``-1``) only use the first ``n`` points of ``p``; if
+      ``-1`` use them all. It must lie between ``0`` and ``len(p)``, and ``p``
+      must map ``[0, n)`` to itself, since the position of a point outside that
+      range is not recorded; a ``ValueError`` is raised otherwise.
+
+    EXAMPLES::
+
+        sage: from array import array
+        sage: from combisurf.permutation import perm_dense_cycle_positions
+
+        sage: p = array('i', [1,3,4,0,5,7,6,2])
+        sage: perm_dense_cycle_positions(p)
+        array('i', [0, 1, 0, 2, 1, 2, 0, 3])
+
+    The same array could also be constructed from :func:`perm_cycles` as
+    follows::
+
+        sage: from combisurf.permutation import perm_cycles
+        sage: ans = array('i', [-1] * 8)
+        sage: for c in perm_cycles(p):
+        ....:     for pos, j in enumerate(c):
+        ....:         ans[j] = pos
+        sage: ans
+        array('i', [0, 1, 0, 2, 1, 2, 0, 3])
+
+    Inactive points, encoded by ``-1``, gets value ``-1``::
+
+        sage: perm_dense_cycle_positions(array('i', [1,0,-1,4,3]))
+        array('i', [0, 1, -1, 0, 1])
+
+        sage: perm_dense_cycle_positions(array('i', [2,-1,0]))
+        array('i', [0, -1, 1])
+
+    TESTS:
+
+    With ``n`` only the first ``n`` points are scanned, and they must be
+    stable under ``p``::
+
+        sage: perm_dense_cycle_positions(array('i', [1,0,3,2]), 2)
+        array('i', [0, 1])
+        sage: perm_dense_cycle_positions(array('i', [1,0,3,2]), 0)
+        array('i')
+        sage: perm_dense_cycle_positions(array('i', [3,1,2,0]), 2)
+        Traceback (most recent call last):
+        ...
+        ValueError: p does not map [0, 2) to itself
+        sage: perm_dense_cycle_positions(array('i', [1,0,3,2]), 9)
+        Traceback (most recent call last):
+        ...
+        ValueError: n (=9) must be between 0 and len(p) (=4)
+
+    .. SEEALSO::
+
+        :func:`perm_dense_cycles`
+    """
+    if n == -1:
+        n = len(p)
+    elif n < 0 or n > len(p):
+        raise ValueError(f"n (={n}) must be between 0 and len(p) (={len(p)})")
+
     cdef array.array res = array.array('i', [-1] * n)
-    cdef int i, k = 0
+    cdef int * pp = p.data.as_ints
+    cdef int * rr = res.data.as_ints
+    cdef int i, j, k
     for i in range(n):
-        if p[i] == -1:
+        if pp[i] == -1 or rr[i] != -1:
             continue
-        while res[i] == -1:
-            res[i] = k
-            i = p.data.as_ints[i]
-        k += 1
+        j = i
+        k = 0
+        while rr[j] == -1:
+            rr[j] = k
+            j = pp[j]
+            if j < 0 or j >= n:
+                raise ValueError(f"p does not map [0, {n}) to itself")
+            k += 1
     return res
 
 
@@ -811,28 +947,27 @@ def perm_cycles_lengths(array.array p, int n=-1):
         array('i', [2, -1, 2])
         sage: perm_cycles_lengths(array('i', [2,0,1,-1,-1]), n=3)
         array('i', [3, 3, 3])
+
+    TESTS::
+
+        sage: perm_cycles_lengths(array('i', [3,1,2,0]), 2)
+        Traceback (most recent call last):
+        ...
+        ValueError: p does not map [0, 2) to itself
+        sage: perm_cycles_lengths(array('i', [1,-1]))
+        Traceback (most recent call last):
+        ...
+        ValueError: p does not map [0, 2) to itself
     """
     if n == -1:
         n = len(p)
     elif n < 0 or n > len(p):
         raise ValueError
 
-    cdef array.array lengths = array.array('i', [-1] * n)
-    cdef int i, j, m
-
-    for i in range(n):
-        if lengths.data.as_ints[i] != -1 or p.data.as_ints[i] == -1:
-            continue
-        j = i
-        m = 0
-        while lengths.data.as_ints[j] == -1:
-            lengths.data.as_ints[j] = 0
-            j = p.data.as_ints[j]
-            m += 1
-        while lengths.data.as_ints[j] == 0:
-            lengths.data.as_ints[j] = m
-            j = p[j]
-
+    cdef array.array lengths = array.clone(p, n, False)
+    cdef array.array ids = array.clone(p, n, False)
+    if _perm_dense_cycles(ids.data.as_ints, lengths.data.as_ints, p.data.as_ints, n) < 0:
+        raise ValueError(f"p does not map [0, {n}) to itself")
     return lengths
 
 
@@ -1025,6 +1160,33 @@ def perm_orbit(array.array p, int i):
         res.append(j)
         j = p.data.as_ints[j]
     return res
+
+
+def perm_are_in_same_orbit(array.array p, int i, int j):
+    r"""
+    Return whether ``i`` and ``j`` belong to the same orbit of the permutation ``p``.
+
+    EXAMPLES::
+
+        sage: from array import array
+        sage: from combisurf.permutation import perm_are_in_same_orbit
+
+
+        sage: p = array('i', [5, 3, 0, 4, 6, 2, 1])
+        sage: perm_are_in_same_orbit(p, 0, 0)
+        True
+        sage: perm_are_in_same_orbit(p, 0, 1)
+        False
+    """
+    if i < 0 or j < 0 or i >= len(p) or j >= len(p):
+        raise ValueError("permutation indices out of range")
+
+    if i == j:
+        return True
+    k = p.data.as_ints[i]
+    while k !=i and k != j:
+        k = p.data.as_ints[k]
+    return k == j
 
 
 def perm_orbit_size(array.array p, int i):
@@ -1723,58 +1885,6 @@ def perms_are_transitive(p, int n=-1):
     return all(cc0)
 
 
-def perms_orbits(p, int n=-1):
-    r"""
-    Return the list of orbits of the permutation group generated by ``p``.
-
-    The function assumes that the list of partial permutations act on
-    the same domain (ie the -1 occur at the same positions).
-
-    EXAMPLES::
-
-        sage: from combisurf.permutation import perm_init, perms_orbits
-
-        sage: p0 = perm_init("(0,1)(2,3)(4,5)(6,7)")
-        sage: p1 = perm_init("(0,4)(1,5)(2,6)(3,7)")
-        sage: perms_orbits((p0, p1))
-        [[0, 1, 4, 5], [2, 3, 6, 7]]
-
-    An example with partial permutations::
-
-        sage: p0 = [-1, 3, -1, 1, -1, 5, 6]
-        sage: p1 = [-1, 1, -1, 3, -1, 6, 5]
-        sage: perms_orbits((p0, p1))
-        [[1, 3], [5, 6]]
-    """
-    if not p:
-        raise ValueError("empty list")
-
-    if n == -1:
-        n = len(p[0])
-
-    # compute the connected component of 0
-    viewed = [True if p[0][i] == -1 else False for i in range(n)]
-    cc_list = []
-    for i in range(n):
-        if viewed[i]:
-            continue
-        cc = [i]
-        todo = [i]
-        viewed[i] = True
-        while todo:
-            i = todo.pop()
-            for pp in p:
-                j = pp[i]
-                if not viewed[j]:
-                    viewed[j] = True
-                    cc.append(j)
-                    todo.append(j)
-        cc.sort()
-        cc_list.append(cc)
-
-    return cc_list
-
-
 def perm_edge_orbits(array.array p, int ne=-1):
     r"""
     Return the list of orbits of the permutation group generated by ``p``.
@@ -1826,326 +1936,3 @@ def perm_edge_orbits(array.array p, int ne=-1):
         cc_list.append(cc)
 
     return cc_list
-
-
-
-
-def perms_relabel(p, m):
-    """
-    Relabel the list of permutations ``p`` according to ``m``.
-
-    INPUT:
-
-    - ``p`` - a list of permutations
-
-    - ``m`` - the relabeling permutation
-
-    EXAMPLES::
-
-        sage: from combisurf.permutation import perms_relabel
-        sage: perms_relabel([[0,1,2],[0,2,1]],[2,1,0])
-        [[0, 1, 2], [1, 0, 2]]
-    """
-    q = [k[:] for k in p]
-    for i in range(len(m)):
-        for j in range(len(p)):
-            q[j][m[i]] = m[p[j][i]]
-    return q
-
-
-def perms_canonical_labels_from(x, y, j0):
-    r"""
-    Return canonical labels for ``x``, ``y`` that starts at ``j0``.
-
-    .. WARNING:
-
-        The group generated by ``x`` and the elements of ``y`` should be
-        transitive.
-
-    INPUT:
-
-    - ``x`` -- list - a permutation of `[0, ..., n]` as a list
-
-    - ``y`` -- list of permutations of `[0, ..., n]` as a list of lists
-
-    - ``j0`` -- an index in [0, ..., n]
-
-    OUTPUT:
-
-    mapping: a permutation that specify the new labels
-
-    EXAMPLES::
-
-        sage: from combisurf.permutation import perms_canonical_labels_from
-        sage: perms_canonical_labels_from([0,1,2],[[1,2,0]],0)
-        [0, 1, 2]
-        sage: perms_canonical_labels_from([1,0,2],[[2,0,1]],0)
-        [0, 1, 2]
-        sage: perms_canonical_labels_from([1,0,2],[[2,0,1]],1)
-        [1, 0, 2]
-        sage: perms_canonical_labels_from([1,0,2],[[2,0,1]],2)
-        [2, 1, 0]
-    """
-    n = len(x)
-
-    k = 0
-    mapping = [None] * n
-    waiting = [[] for i in range(len(y))]
-
-    while k < n:
-        # initialize at j0
-        mapping[j0] = k
-        waiting[0].append(j0)
-        k += 1
-        # complete x cycle from j0
-        j = x[j0]
-        while j != j0:
-            mapping[j] = k
-            waiting[0].append(j)
-            k += 1
-            j = x[j]
-
-        # find another guy
-        l = 0
-        while l < len(waiting):
-            i = 0
-            while i < len(waiting[l]):
-                j1 = waiting[l][i]
-                if mapping[y[l][j1]] is None:
-                    break
-                i += 1
-
-            if i == len(waiting[l]):  # not found: go further in waiting
-                if l < len(waiting)-1:
-                    waiting[l+1].extend(waiting[l])
-                waiting[l] = []
-                l += 1
-                i = 0
-
-            else:  # found: complete cycle from new guy
-                j0 = y[l][j1]
-                if l < len(waiting)-1:
-                    waiting[l+1].extend(waiting[l][:i+1])
-                del waiting[l][:i+1]
-                break
-
-    return mapping
-
-
-def perms_canonical_labels(p, e=None):
-    assert(len(p) > 1)
-    n = len(p[0])
-
-    c_win = None
-    m_win = range(n)
-
-    x = p[0]
-    y = p[1:]
-
-    if e is None:
-        e = range(n)
-
-    # get canonical label from i in to_test and compare
-    while e:
-        i = e.pop()
-        m_test = perms_canonical_labels_from(x, y, i)
-        c_test = perms_relabel(p, m_test)
-        if c_win is None or c_test < c_win:
-            c_win = c_test
-            m_win = m_test
-
-    return c_win, m_win
-
-#####################################################################
-# Triangulation relabellings
-#####################################################################
-
-# NOTE: it would be way more efficient to run through all half-edges as roots and check whether they
-# produce equivalent partial labelling or not by performing a new step of relabelling. If two partial
-# relabelling differ at # a given step, we can determine which one is best.
-def edge_relabelling_from(array.array relabelling, array.array pnew, array.array p, int n, int root, int image=0):
-    r"""
-    We go along cycles of ``p``
-    """
-    if n < 0 or n % 2 or len(relabelling) < n or len(p) < n:
-        raise ValueError("invalid arguments")
-
-    cdef array.array to_process = array.clone(p, n, False)  # FIFO stack of half-edges to process
-    cdef int s, t  # bottom and top of to_process
-    cdef int e, e1
-
-    to_process.data.as_ints[0] = root
-    s = 0
-    t = 1
-
-    while s < t:
-        # pick the next half-edge and saturate its orbit with p0 and store the
-        # p1 images in to_process
-        e_new = to_process.data.as_ints[s]
-        e_old = -1
-        s += 1
-        while relabelling.data.as_ints[e_new] == -1:
-            if relabelling.data.as_ints[e_new ^ 1] == -1:
-                relabelling.data.as_ints[e_new] = image
-                image += 2
-                if p[e_new ^ 1] != -1:
-                    # e_new ^ 1 is indeed active
-                    to_process.data.as_ints[t] = e_new ^ 1
-                    t += 1
-            else:
-                relabelling.data.as_ints[e_new] = relabelling.data.as_ints[e_new ^ 1] ^ 1
-
-            if e_old != -1:
-                assert relabelling.data.as_ints[e_old] != -1
-                assert relabelling.data.as_ints[e_new] != -1
-                pnew.data.as_ints[relabelling.data.as_ints[e_old]] = relabelling.data.as_ints[e_new]
-
-            e_old, e_new = e_new, p.data.as_ints[e_new]
-
-        if e_old != -1:
-            assert relabelling.data.as_ints[e_old] != -1
-            assert relabelling.data.as_ints[e_new] != -1
-            pnew.data.as_ints[relabelling.data.as_ints[e_old]] = relabelling.data.as_ints[e_new]
-
-    if image > n:
-        raise ValueError("invalid argument")
-
-    # make the relabelling an actual permutation even when p is partial
-    for e in range(n):
-        if relabelling.data.as_ints[e] == -1 and relabelling.data.as_ints[e ^ 1] != -1:
-            relabelling.data.as_ints[e] = relabelling.data.as_ints[e ^ 1] ^ 1
-
-    return image
-
-
-# def perms_relabelling_from(array.array relabelling, array.array p0, array.array p1, int n, int root, int image=0):
-#     r"""
-#     Set ``relabelling`` to a canonical relabelling of the pair of permutations
-#     ``(p0, p1)`` where ``root`` is mapped to ``image``.
-# 
-#     The canonical exploration is a depth first search done by saturating with
-#     ``p0`` first and then ``p1``.
-# 
-#     INPUT:
-# 
-#     - ``relabelling`` - a partial relabelling (initialized with ``-1`` at
-#       unrelabelled positions). It is assumed that the relabelling is supported on
-#       a union of orbits of the group generated by ``p0`` and ``p1``.
-# 
-#     - ``p0``, ``p1`` - permutations of size ``n``
-# 
-#     - ``n`` - size of the permutation
-# 
-#     - ``root`` - (integer) half-edge
-# 
-#     - ``image`` - (integer) default to 0
-# 
-#     OUTPUT: The value of ``image`` at the end of the process. If ``image`` is
-#     equal to ``n`` if and only if the constellation has been fully relabelled.
-# 
-#     EXAMPLES::
-# 
-#         sage: from array import array
-#         sage: from combisurf.permutation import perms_relabelling_from
-#         sage: vp = array('i', [9, 13, 12, 11, 10, 14, 5, 6, 7, 8, 29, 25, 26, 27, 28, 1, 15, 16, 17, 18, 19, 0, 4, 3, 2, 21, 22, 23, 24, 20])
-#         sage: ep = array('i', [29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0])
-#         sage: relabelling = array('i', [-1] * 30)
-#         sage: permutations_relabelling_from(relabelling, vp, ep, 30, 0, 0)
-#         30
-#         sage: relabelling
-#         array('i', [0, 22, 9, 26, 13, 5, 4, 3, 2, 1, 14, 27, 10, 23, 6, 21, 20, 19, 18, 17, 16, 29, 12, 25, 8, 28, 11, 24, 7, 15])
-# 
-#     Note that if the group generated by ``vp`` and ``ep`` is not transitive,
-#     then the relabelling is only partial. One needs to call the function twice
-#     to get a full relabelling::
-# 
-#         sage: vp = array('i', [3, 2, 1, 0])
-#         sage: ep = array('i', [3, 1, 2, 0])
-# 
-#         sage: relabelling = array('i', [-1] * 4)
-#         sage: permutations_relabelling_from(relabelling, vp, ep, 4, 0, 0)
-#         2
-#         sage: relabelling
-# 
-#         sage: relabelling = array('i', [-1] * 4)
-#         sage: permutations_relabelling_from(relabelling, vp, ep, 4, 2, 0)
-#         2
-#         sage: relabelling
-# 
-#         sage: relabelling = array('i', [-1] * 4)
-#         sage: permutations_relabelling_from(relabelling, vp, ep, 4, 0, 0)
-#         2
-#         sage: permutations_relabelling_from(relabelling, vp, ep, 4, 1, 2)
-#         4
-#         sage: relabelling
-#         array('i', [0, 2, 3, 1])
-#     """
-#     if n < 0 or len(relabelling) < n or len(p0) < n or len(p1) < n:
-#         raise ValueError("invalid arguments")
-# 
-#     cdef array.array to_process = array.clone(p0, n, False)  # FIFO stack of half-edges to process
-#     cdef int s, t  # bottom and top of to_process
-#     cdef int e, e1
-# 
-#     to_process.data.as_ints[0] = root
-#     s = 0
-#     t = 1
-# 
-#     while s < t:
-#         # pick the next half-edge and saturate its orbit with p0 and store the
-#         # p1 images in to_process
-#         e = to_process.data.as_ints[s]
-#         s += 1
-#         while relabelling.data.as_ints[e] == -1:
-#             relabelling.data.as_ints[e] = image
-#             image += 1
-#             e1 = p1.data.as_ints[e]
-#             if relabelling.data.as_ints[e1] == -1:
-#                 to_process.data.as_ints[t] = e1
-#                 t += 1
-#             e = p0.data.as_ints[e]
-# 
-#     if image > n:
-#         raise ValueError("invalid argument")
-# 
-#     return image
-
-
-def perm_relabel_on_edges(array.array r, int ne=-1):
-    r"""
-    INPUT:
-
-    - ``r`` - relabelling permutation on half edges (list of length n)
-
-    - ``ne`` - number of edges
-
-    OUTPUT: two lists of length m
-
-    EXAMPLES::
-
-        sage: from array import array
-        sage: from combisurf.permutation import perm_relabel_on_edges
-
-        sage: r = array('i', [3, 2, 4, 5, 1, 0, 7, 6])
-        sage: perm_relabel_on_edges(r)
-        (array('i', [1, 2, 0, 3]), array('i', [-1, 1, -1, -1]))
-    """
-    if ne == -1:
-        if len(r) % 2:
-            raise ValueError("invalid input")
-        ne = len(r) // 2
-    if len(r) < 2 * ne:
-        raise ValueError("invalid input")
-
-    cdef array.array rr = array.clone(r, ne, False)  # permutation
-    cdef array.array ss = array.clone(r, ne, False)  # signs
-    cdef int i, j
-
-    for i in range(ne):
-        j = r.data.as_ints[2 * i]
-        jj = r.data.as_ints[2 * i + 1]
-        if jj != -1 and (j ^ 1 != jj):
-            raise ValueError("invalid relabelling permutation r={}".format(r))
-        rr.data.as_ints[i] = j // 2
-        ss.data.as_ints[i] = -1 if j % 2 else 1
-    return rr, ss
