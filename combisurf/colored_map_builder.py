@@ -10,7 +10,7 @@ def atomic_3colmap(color=0):
 
 color_corresp = {0: 'white', 1: 'black', 2:'red'}
 
-def plot_3col(m):
+def plot_3col(m, planar=True):
     
     vert_cols = defaultdict(list)
     for i, v in enumerate(m.vertices()):
@@ -21,7 +21,11 @@ def plot_3col(m):
     #plt.refine()
 
     G, embedding, root_edge, edge_vertices = m.graph(root=len(m._vp) - 2, subdivide=2)
-    pos = G.layout_planar(on_embedding=embedding, external_face=root_edge)
+    if planar :
+        pos = G.layout_planar(on_embedding=embedding, external_face=root_edge)
+    else :
+        import networkx as nx
+        pos = nx.spring_layout(G, dim=2, iterations=300, seed=0)
 
     from sage.plot.graphics import Graphics
     from sage.plot.point import point2d

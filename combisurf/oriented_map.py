@@ -61,6 +61,7 @@ from combisurf.permutation import (perm_init, perm_check, perm_trim, perm_cycles
 from combisurf.word import word_init, word_string
 from combisurf import isomorphism, isomorphism_naive
 
+
 def check_relabelling(arg, ne):
     r"""
     EXAMPLES::
