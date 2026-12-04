@@ -9,7 +9,7 @@ def atomic():
 
 def bridge(m1, m2, r1=None, r2=None, check=True, ret = True):
     r"""
-    Add a copy of ``m2`` in ``m1`` and joins them with an edge from the root corner of ``m1`` to the co-root corner of ``m2``.
+    Add a copy of ``m2`` in ``m1`` and joins them with an edge from the root corner of ``m1`` to the co-root corner of ``m2`` (i.e. the corner following the root corner on the outer face).
 
     INPUT:
         - ``m1`, ``m2``: maps
@@ -54,7 +54,9 @@ def bridge(m1, m2, r1=None, r2=None, check=True, ret = True):
 
 def peninsula(m1, m2, r1=None, r2=None, check=True, ret = True):
     r"""
-    Add an edge to ``m2`` so that its outer face has degree 2 and merge its root corner to the one of ``m1``. If the root half edge is not provided it is assumed to be 2n-2. If ``m2`` is a single vertex then ``m2`` is replaced by an edge.
+    Add an edge to ``m2`` from its root corner to the outer corner so that its outer face has degree 2 and merge its root corner to the one of ``m1``. 
+    If the root half edge is not provided it is assumed to be 2n-2. 
+    If ``m2`` is a single vertex then ``m2`` is replaced by an edge.
 
     INPUT:
         - ``m1``, ``m2``: maps

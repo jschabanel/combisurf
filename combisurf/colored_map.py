@@ -387,10 +387,10 @@ class ColoredOrientedMap(OrientedMap):
             sage: M
             ColoredOrientedMap("(0,1,2)(~0,~1,~3,~4,5)(~2,~5,6)(3,4)(~6,7,~7)", "(0,5,~2,1,~0,2,6,~7,~6,~5,~4,3,~1)(~3,4)(7)",
              edge colors: [0, 1, 0, 1, 0, 1, 0, 1], vertex colors: {0: 0, 1: 0, 5: 1, 13: 1, 6: 1})
-            sage: M.move_half_edge(12, -1, v_color=42)
+            sage: M.move_half_edge(14, -1, v_color=42)
             sage: M
-             ColoredOrientedMap("(0,1,2)(~0,~1,~3,~4,5)(~2,~5)(3,4)(6)(~6,7,~7)", "(0,5,~2,1,~0,2,~5,~4,3,~1)(~3,4)(6,~7,~6)(7)",
-             edge colors: [0, 1, 0, 1, 0, 1, 0, 1], vertex colors: {0: 0, 1: 0, 5: 1, 13: 1, 6: 1, 12: 42})
+             ColoredOrientedMap("(0,1,2)(~0,~1,~3,~4,5)(~2,~5,6)(3,4)(~6,~7)(7)", "(0,5,~2,1,~0,2,6,~7,7,~6,~5,~4,3,~1)(~3,4)", 
+             edge colors: [0, 1, 0, 1, 0, 1, 0, 1], vertex colors: {0: 0, 5: 1, 13: 1, 1: 0, 6: 1, 14: 42})
         """
 
         if check:
@@ -402,27 +402,23 @@ class ColoredOrientedMap(OrientedMap):
             return None
 
         nh = None
-        if h == self._v_id(h):
-            if self.next_at_vertex(h) != h:
+        if h == self._v_id(h): #h was a vertex id, this id will therefore change
+            if self.next_at_vertex(h) != h: #check that the vertex of h has degree > 1, otherwise it disappears 
                 nh = self.next_at_vertex(h)
                 colh = self.vertex_color(h)
             self._vertex_colors.pop(h)
 
-        #recycle = True
-        if c < 0:
-            self._vertex_colors[h] = v_color
-            #recycle = False
-        elif h < self._v_id(c):
+        if c < 0: #a new vertex is created
+            nh = h
+            colh = v_color
+            #self._vertex_colors[h] = v_color
+        elif h < self._v_id(c): #h becomes the new id of its new vertex
             self._vertex_colors[h] = self.vertex_color(c)
-            if h != self._v_id(c):
-                self._vertex_colors.pop(self._v_id(c))
-            recycle = False
+            self._vertex_colors.pop(self._v_id(c))
         OrientedMap.move_half_edge(self, h, c, check=check)
 
         if nh is not None:
             self._vertex_colors[self._v_id(nh)]=colh
-            #if recycle:
-            #    self._vertex_colors.pop(h)
 
 
 
