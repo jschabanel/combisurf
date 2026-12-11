@@ -858,6 +858,7 @@ class OrientedMap:
                     neighborhood.append(edge_vertices[e][1])
                 else:
                     neighborhood.append(edge_vertices[e][-2])
+            neighborhood.reverse()
             embedding[i] = neighborhood
 
         if root % 2:
