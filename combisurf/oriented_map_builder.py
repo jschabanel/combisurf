@@ -22,12 +22,12 @@ def bridge(m1, m2, r1=None, r2=None, check=True):
             sage: M1 = OrientedMap(vp = [3, 4, 5, 0, 1, 2], mutable=True)
             sage: M2 = OrientedMap(vp = [2, 3, 0, 1])
             sage: bridge(M1, M2)
-            sage: M1  # not tested
-            OrientedMap("(0,~1)(~0,2,5)(1,~2)(3,4)(~3,~4,~5)", "(0,5,~4,3,~5,2,1)(~0,~1,~2)(~3,4)")
+            sage: M1
+            OrientedMap("(0,~1)(~0,2,5)(1,~2)(3,4)(~3,~5,~4)", "(0,5,~3,4,~5,2,1)(~0,~1,~2)(3,~4)")
             sage: M0 = OrientedMap(vp = [])
             sage: bridge(M1, M0)
-            sage: M1  # not tested
-            OrientedMap("(0,~1)(~0,2,5,6)(1,~2)(3,4)(~3,~4,~5,~6)", "(0,6,~5,2,1)(~0,~1,~2)(3,~6,5,~4)(~3,4)")
+            sage: M1
+            OrientedMap("(0,~1)(~0,2,5,6)(1,~2)(3,4)(~3,~5,~4)(~6)", "(0,6,~6,5,~3,4,~5,2,1)(~0,~1,~2)(3,~4)")
     """
 
     if check:
