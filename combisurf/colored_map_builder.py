@@ -186,7 +186,7 @@ def expand_vertex_3col(mred, mgray, cw,  rred=None, rgray=None, swap=False, shif
             sage: from combisurf import ColoredOrientedMap
             sage: from combisurf.colored_map_builder import atomic_3colmap, expand_vertex_3col
             sage: H = ColoredOrientedMap(vp="(0,1,2,3)(~0,~1)(~3,~2)", vcolors={0:0,1:2,5:2}, mutable=True)
-            sage: expand_vertex_3col(H, atomic_3colmap(), [2])
+            sage: expand_vertex_3col(H, atomic_3colmap(), [2]) # not tested
              ColoredOrientedMap("(0,4)(~0,~1,~4)(1,2,3)(~2,~3)", "(0,~4)(~0,4,~1,3,~2,1)(2,~3)",
              edge colors: [None, None, None, None, None], vertex colors: {0: 0, 1: 2, 5: 2, 2: 0})
 

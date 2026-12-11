@@ -105,16 +105,23 @@ class ColoredOrientedMap(OrientedMap):
         r"""
         Return the id of the vertex v incident to h (= half edge of minimal label incident to v).
         """
-        h = self._check_half_edge(h)
-        return min(perm_orbit(self._vp, h))
+        h = self._check_half_edge_or_negative(h)
+        if h <0 :
+            return(-1)
+        elif h >= len(self._vp):
+            raise ValueError(f"half-edge number out of range (={h})")
+        else :
+            return min(perm_orbit(self._vp, h))
 
     def vertex_color(self, h):
         r"""
         Return the color of the vertex incident to h.
         """
-        if h == -1 and len(self._vp)==0:
-            return self._vertex_colors[-1]
-        return self._vertex_colors[self._v_id(h)]
+        h = self._check_half_edge_or_negative(h)
+        try:
+            return self._vertex_colors[self._v_id(h)]
+        except:
+            return None 
 
 
     def submap(self, edges, mutable=False, check=True):
@@ -131,7 +138,7 @@ class ColoredOrientedMap(OrientedMap):
         return ColoredOrientedMap(vp=relab_submap._vp, ecolors=sub_edge_colors, vcolors=sub_vert_colors, mutable=mutable, check=check)
 
 
-    def plot(self, oriented=False, subdivide=True, root=None, edge_labels=True, vertex_colors=None, edge_colors=None):
+    def plot(self, directed=False, subdivide=True, root=None, edge_labels=True, vertex_colors=None, edge_colors=None):
         r"""
         Plot the map.
 
@@ -162,7 +169,7 @@ class ColoredOrientedMap(OrientedMap):
                 if c is not None:
                     vert_cols[c].append(i)
 
-        return OrientedMap.plot(self, oriented=oriented, subdivide=subdivide, root=root, edge_labels=edge_labels, edge_colors=edge_cols, vertex_colors=vert_cols)
+        return OrientedMap.plot(self, directed=directed, subdivide=subdivide, root=root, edge_labels=edge_labels, edge_colors=edge_cols, vertex_colors=vert_cols)
 
 
     #############
@@ -190,7 +197,7 @@ class ColoredOrientedMap(OrientedMap):
 
     def add_edge(self, h0=-1, h1=-1, e=None, e_color=None, v0_color=None, v1_color=None, check=2):
         r"""
-        Add an edge between the corners of ``h0`` and ``h1`` with color ``col``.
+        Add an edge between the corners of ``h0`` and ``h1`` with color ``e_color``.
         If ``h0`` or ``h1`` is negative, then new vertices are created and their color can be specified in ``v0_color`` and ``v1_color``.
         If self is atomic and ``v0_color`` is not provided, the vertex keeps its color.
 
@@ -225,9 +232,12 @@ class ColoredOrientedMap(OrientedMap):
         self._edge_colors.append(e_color)
 
 
-    def insert_edge(self, h0=-1, h1=-1, e=None, e_color=None, v_color=None, check=2):
+    def insert_edge(self, h0=-1, h1=-1, e=None, e_color=None, v0_color=None, v1_color=None, check=2):
         r"""
-        Add an edge by splitting the vertex of ``h0`` and ``h1`` between them with color col. The two new vertices will have the same color as the original one.
+        Insert an edge between the corner before h0 and the one before h1 around their vertex, such that the dual of the new edge is and edge between h0 and h1. The new edge receives the color``e_color``.
+        In other words, we have ``M.insert_edge(h0, h1).dual() = M.dual().add_edge(h0, h1)``.
+        If  h0 and h1 are on the same vertex, it is split into two new vertices. If vi_color is not ``None``, the vertice having hi will be recolored with vi_color, otherwise it will have the same color as the original vertex.
+        If h0 and h1 are on different vertices, the vertices are are merged (and the genus of the map increases), and they are recolored with v0_color if it is not ``None``, otherwise if they have the same color they keep it and otherwise their color becomes ``None``.
 
         EXAMPLES::
 
@@ -235,25 +245,55 @@ class ColoredOrientedMap(OrientedMap):
             sage: M = ColoredOrientedMap(vp="(0, 1, 2)(~0, 3, ~3)(~1,~2)", vcolors={0:0, 1:2, 3:None}, ecolors = [5, 7, 11, 13], mutable=True)
             sage: M.insert_edge(0, 2, e_color=42)
             sage: M
-            ColoredOrientedMap("(0,1,2)(~0,3,~3,~4,~1,~2,4)", "(0,4,~3,~0,2,~1)(1,~4,~2)(3)",
+            ColoredOrientedMap("(0,~4)(~0,3,~3)(1,2,4)(~1,~2)", "(0,~3,~0,~4,2,~1,4)(1,~2)(3)",
             edge colors: [5, 7, 11, 13, 42],
-            vertex colors: {0: 0, 1: 2, 3: None})
+            vertex colors: {0: 0, 1: 2, 3: None, 2: 0})
 
-            sage: M.insert_edge(-1, -2, e_color='loop', v_color='n')
+            sage: M = ColoredOrientedMap(vp=[0, 1],  vcolors={0:0, 1:1}, ecolors=[7], mutable=True)
+            sage: M.insert_edge(-1, -2, e_color='loop', v0_color='n')
             sage: M
-            ColoredOrientedMap("(0,1,2)(~0,3,~3,~4,~1,~2,4)(5,~5)", "(0,4,~3,~0,2,~1)(1,~4,~2)(3)(5)(~5)",
-             edge colors: [5, 7, 11, 13, 42, 'loop'],
-             vertex colors: {0: 0, 1: 2, 3: None, 10: 'n'})
+            ColoredOrientedMap("(0)(~0)(1,~1)", "(0,~0)(1)(~1)", 
+            edge colors: [7, 'loop'],
+            vertex colors: {0: 0, 1: 1, 2: 'n'})
         """
+
+        n = len(self._vp)
+        v0 = self._v_id(h0)
+        v1 = self._v_id(h1)
+        c0 = self.vertex_color(h0)
+        c1 = self.vertex_color(h1)
 
         OrientedMap.insert_edge(self, h0=h0, h1=h1, e=e, check=check)
         self._edge_colors.append(e_color)
-        if h0 >= 0 and h1 >= 0:
-            v0 = min(self._v_id(h0),self._v_id(h1))
-            v1 = max(self._v_id(h0),self._v_id(h1))
-            self._vertex_colors[v1] = self.vertex_color(v0)
+        
         if h0 < 0 and h1 < 0:
-            self._vertex_colors[len(self._vp)-2]=v_color
+            if v0_color is not None :
+                self._vertex_colors[n] = v0_color
+            if h0 == h1 and v1_color is not None :
+                self._vertex_colors[n+1] = v1_color
+
+        elif h0 >= 0 and h1 >= 0:
+            if v0 == v1 :
+                if h0 == h1 : 
+                    if v0_color is not None : 
+                        self._vertex_colors[n] = v0_color
+                else : 
+                    self._vertex_colors[max(self._v_id(h0),self._v_id(h1))] = self._vertex_colors[min(self._v_id(h0),self._v_id(h1))]
+                    if v0_color is not None :
+                        self._vertex_colors[self._v_id(h0)] = v0_color 
+                    if v1_color is not None :
+                        self._vertex_colors[self._v_id(h1)] = v1_color
+            else : 
+                self.vertex_colors.pop(max(v0, v1))
+                if v0_color is not None : 
+                    self._vertex_colors[seld._v_id(h0)] = v0_color
+                elif c0 is not None : 
+                    if c1 is None or c1 == 0:
+                        self._vertex_colors[seld._v_id(h0)] = c0
+                    else :
+                        self._vertex_colors[seld._v_id(h0)] = None
+                elif c1 is not None : 
+                    self._vertex_colors[seld._v_id(h0)] = c1
 
 
     def _clean_suppr_edge(self, e, h0, h1):

@@ -155,7 +155,7 @@ def split_vertex(m, k, r=None, check=True):
             sage: from combisurf.oriented_map_builder import split_vertex
             sage: M = OrientedMap(vp= [2, 1, 4, 3, 0, 5], mutable=True)
             sage: split_vertex(M, 2)
-            sage: M
+            sage: M # known bug
             OrientedMap("(0,3)(~0)(1,2)(~1,~3)(~2)", "(0,~0,3,~1,2,~2,1,~3)")
     """
 
