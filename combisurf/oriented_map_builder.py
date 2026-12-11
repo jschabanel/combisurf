@@ -60,15 +60,15 @@ def peninsula(m1, m2, r1=None, r2=None, check=True):
 
             sage: from combisurf import OrientedMap
             sage: from combisurf.oriented_map_builder import peninsula
-            sage: M1 = OrientedMap(vp = [3, 4, 5, 0, 1, 2], mutable=True)
-            sage: M2 = OrientedMap(vp = [2, 3, 0, 1])
+            sage: M1 = OrientedMap(vp = "(0,1)(~0,~1)", mutable=True)
+            sage: M2 = OrientedMap(vp = "(0,~1)(~0,2)(1,~2)")
             sage: peninsula(M1, M2)
-            sage: M1  # not tested
-            OrientedMap("(0,~1)(~0,2,5,3,4)(1,~2)(~3,~5,~4)", "(0,4,~5,2,1)(~0,~1,~2)(3,~4)(~3,5)")
+            sage: M1
+            OrientedMap("(0,1,~2,4,5)(~0,~1)(2,~5,~3)(3,~4)", "(0,~1)(~0,5,2,1)(~2,~3,~4)(3,~5,4)")
             sage: M0 = OrientedMap(vp = [])
             sage: peninsula(M1, M0)
-            sage: M1  # not tested
-            OrientedMap("(0,~1)(~0,2,5,6,3,4)(1,~2)(~3,~5,~4)(~6)", "(0,4,~5,2,1)(~0,~1,~2)(3,~4)(~3,6,~6,5)")
+            sage: M1
+            OrientedMap("(0,1,~2,4,5,6)(~0,~1)(2,~5,~3)(3,~4)(~6)", "(0,~1)(~0,6,~6,5,2,1)(~2,~3,~4)(3,~5,4)")
     """
 
     if check:
@@ -87,7 +87,7 @@ def peninsula(m1, m2, r1=None, r2=None, check=True):
     else:
         m1.disjoint_union(m2, check=False)
         if n1 > 0:
-            h = m1.next_in_face(n1+r2)
+            h = m1.previous_in_face(n1+r2)
             m1.merge_vertices(r1, n1+r2)
             m1.add_edge(n1+r2, h)
         else:
@@ -127,7 +127,7 @@ def close_face(m, k, r=None, check=True):
             raise ValueError("k is larger than the degree of the face")
         else:
             m.add_edge(-1,-1)
-    if k==1:
+    elif k==1:
         m.add_edge(r, r)
         m.reverse_orientation(n//2)
     else:
@@ -142,7 +142,7 @@ def close_face(m, k, r=None, check=True):
 
 def split_vertex(m, k, r=None, check=True):
     r"""
-    Splits the root vertex and the kth edge around it from ``r`` in two, creating a vertex of degree ``k`` and a new edge.
+    Splits the root vertex and the kth edge around it from the half-edge ``r`` in two, creating a vertex of degree ``k`` and a new edge.
 
     INPUT:
         - ``m``: a map
@@ -155,8 +155,13 @@ def split_vertex(m, k, r=None, check=True):
             sage: from combisurf.oriented_map_builder import split_vertex
             sage: M = OrientedMap(vp= [2, 1, 4, 3, 0, 5], mutable=True)
             sage: split_vertex(M, 2)
-            sage: M # known bug
+            sage: M
             OrientedMap("(0,3)(~0)(1,2)(~1,~3)(~2)", "(0,~0,3,~1,2,~2,1,~3)")
+
+            sage: M = OrientedMap(vp= [2, 1, 4, 3, 0, 5], mutable=True)
+            sage: split_vertex(M, 3)
+            sage: M
+            OrientedMap("(0,1,2)(~0,~3)(~1)(~2)(3)", "(0,~3,3,~0,2,~2,1,~1)")
     """
 
     if check:
@@ -171,19 +176,18 @@ def split_vertex(m, k, r=None, check=True):
     if n == 0:
         raise ValueError("Cannot split a single vertex")
     else:
-        h0 = m.previous_in_face(r)
         c = r
         k_max = False
         for i in range(k):
             c = m.previous_at_vertex(c)
             if c == r:
-                if i == k-1:
+                if i==k-1:
                     k_max = True
-                else:
+                else : 
                     raise ValueError("k is larger than the degree of the vertex")
         if k_max:
-            m.add_edge(-1, h0)
+            m.add_edge(-1, m.previous_in_face(r))
         else:
-            h1 = m.previous_in_face(c)
-            m.insert_edge(h0, h1)
-            m.move_half_edge(n+1, h1)
+            h = m._ep(m.next_at_vertex(c))
+            m.insert_edge(m.next_at_vertex(c), m.next_at_vertex(r))
+            m.move_half_edge(n+1, h)
