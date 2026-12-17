@@ -342,13 +342,15 @@ class ColoredOrientedMap(OrientedMap):
         EXAMPLES::
 
             sage: from combisurf import ColoredOrientedMap
-            sage: M = ColoredOrientedMap(vp="(0, 1, 2)(~0, 3, ~3)(~1,~2)", vcolors={0:0, 1:2, 3:None}, ecolors = [5, 7, 11, 13], mutable=True)
+            sage: M = ColoredOrientedMap(vp="(0, 1, 2)(~0, 3, ~3)(~1,~2)", vcolors={0:0, 1:2,}, ecolors = [5, 7, 11, 13], mutable=True)
             sage: M.contract_edge(1)
             sage: M
             ColoredOrientedMap("(0,~1,1)(~0,2,~2)", "(0,~2,~0,1)(~1)(2)",  edge colors: [5, 11, 13],  vertex colors: {0: 0, 1: 2})
             sage: M.contract_edge(0)
             sage: M
-            ColoredOrientedMap("(0,1,~1,~0)", "(0,~1)(~0)(1)", edge colors: [11, 13], vertex colors: {0: None})
+            ColoredOrientedMap("(0,1,~1,~0)", "(0,~1)(~0)(1)", 
+            edge colors: [11, 13], 
+            vertex colors: {0: None})
         """
 
         v0 = min(self._v_id(2*e),self._v_id(2*e+1))
@@ -377,10 +379,17 @@ class ColoredOrientedMap(OrientedMap):
         EXAMPLES::
 
             sage: from combisurf import ColoredOrientedMap
-            sage: M = ColoredOrientedMap(vp="(0, 1, ~2)(~0, 3, ~3)(~1,2)", vcolors={0:0, 1:2, 3:None}, ecolors = [5, 7, 11, 13], mutable=True)
-            sage: M.delete_edge(2)
-            sage: M  # not tested
-            ColoredOrientedMap("(0,~1)(~0,2,~2)(1)", "(0,~2,~0,~1,1)(2)", edge colors: [5, 11, 13], vertex colors: {0: 0, 1: 2, 2: None})
+            sage: M = ColoredOrientedMap(vp="(0, 1, ~2)(~0, 3, ~3)(~1,2)", vcolors={0:0, 1:2, 3:1}, ecolors = [5, 7, 11, 13], mutable=True)
+            sage: M.delete_edge(1)
+            sage: M  
+            ColoredOrientedMap("(0,~1)(~0,2,~2)(1)", "(0,~2,~0,~1,1)(2)", 
+            edge colors: [5, 11, 13], vertex colors: {0: 0, 1: 2, 2: 1})
+            sage: M = ColoredOrientedMap(vp="(0, 1, ~2)(~0)(~1,2)", vcolors={0:0, 1:2, 3:1}, ecolors = [5, 7, 11], mutable=True)
+            sage: M.delete_edge(0)
+            sage: M
+            ColoredOrientedMap("(0,~1)(~0,1)", "(0,1)(~0,~1)", 
+            edge colors: [7, 11], 
+            vertex colors: {0: 0, 1: 1})
         """
 
         h0 = self.next_at_vertex(2*e)
@@ -396,10 +405,12 @@ class ColoredOrientedMap(OrientedMap):
         EXAMPLES::
 
             sage: from combisurf import ColoredOrientedMap
-            sage: M = ColoredOrientedMap(vp="(0, 1, 2)(~0, 3, ~3)(~1,~2)", vcolors={0:0, 1:2, 3:None}, ecolors = [5, 7, 11, 13], mutable=True)
-            sage: M.reverse_orientation(1)  # not tested
+            sage: M = ColoredOrientedMap(vp="(0, 1, 2)(~0, 3, ~3)(~1,~2)", vcolors={0:0, 1:2, 3:1}, ecolors = [5, 7, 11, 13], mutable=True)
+            sage: M.reverse_orientation(1)
+            sage: M
              ColoredOrientedMap("(0,~1,2)(~0,3,~3)(1,~2)", "(0,~3,~0,2,1)(~1,~2)(3)",
-             edge colors: [5, 7, 11, 13], vertex colors: {0: 0, 1: 2, 2: None})
+             edge colors: [5, 7, 11, 13], 
+             vertex colors: {0: 0, 1: 2, 2: 1})
         """
 
         if self._v_id(2*e) == 2*e and self._v_id(2*e+1) == 2*e+1:
@@ -426,15 +437,18 @@ class ColoredOrientedMap(OrientedMap):
             sage: M.move_half_edge(9, 7)
             sage: M
             ColoredOrientedMap("(0,1,2)(~0,3,4)(~1,~3,~4,5)(~2,~5,6)(~6,7,~7)", "(0,4,~3,~0,2,6,~7,~6,~5,~4,3,~1)(1,5,~2)(7)",
-             edge colors: [0, 1, 0, 1, 0, 1, 0, 1], vertex colors: {0: 0, 1: 1, 3: 0, 5: 1, 13: 1})
+             edge colors: [0, 1, 0, 1, 0, 1, 0, 1], 
+             vertex colors: {0: 0, 1: 1, 3: 0, 5: 1, 13: 1})
             sage: M.move_half_edge(1, 10)
             sage: M
             ColoredOrientedMap("(0,1,2)(~0,~1,~3,~4,5)(~2,~5,6)(3,4)(~6,7,~7)", "(0,5,~2,1,~0,2,6,~7,~6,~5,~4,3,~1)(~3,4)(7)",
-             edge colors: [0, 1, 0, 1, 0, 1, 0, 1], vertex colors: {0: 0, 1: 0, 5: 1, 6: 1, 13: 1})
+             edge colors: [0, 1, 0, 1, 0, 1, 0, 1], 
+             vertex colors: {0: 0, 1: 0, 5: 1, 6: 1, 13: 1})
             sage: M.move_half_edge(12, -1, v_color=42)
             sage: M
              ColoredOrientedMap("(0,1,2)(~0,~1,~3,~4,5)(~2,~5)(3,4)(6)(~6,7,~7)", "(0,5,~2,1,~0,2,~5,~4,3,~1)(~3,4)(6,~7,~6)(7)",
-             edge colors: [0, 1, 0, 1, 0, 1, 0, 1], vertex colors: {0: 0, 1: 0, 5: 1, 6: 1, 12: 42, 13: 1})
+             edge colors: [0, 1, 0, 1, 0, 1, 0, 1], 
+             vertex colors: {0: 0, 1: 0, 5: 1, 6: 1, 12: 42, 13: 1})
         """
 
         if check:
@@ -484,7 +498,8 @@ class ColoredOrientedMap(OrientedMap):
             sage: M1.disjoint_union(M2)
             sage: M1
             ColoredOrientedMap("(0,1,2)(~0,3,~3)(~1,~2)(4,5)(~4,~5)", "(0,~3,~0,2,~1)(1,~2)(3)(4,~5)(~4,5)",
-             edge colors: [5, 7, 11, 13, 'a', 'b'], vertex colors: {0: 0, 1: 2, 3: None, 8: True, 9: False})
+             edge colors: [5, 7, 11, 13, 'a', 'b'], 
+             vertex colors: {0: 0, 1: 2, 3: None, 8: True, 9: False})
         """
 
         shift = len(self._vp)
@@ -508,11 +523,13 @@ class ColoredOrientedMap(OrientedMap):
             sage: M.merge_vertices(3, 8)
             sage: M
             ColoredOrientedMap("(0,1,2)(~0,3,~3)(~1,5,4,~2)(~4,~5)", "(0,~3,~0,2,4,~5,~1)(1,~2)(3)(~4,5)",
-             edge colors: [5, 7, 11, 13, 'a', 'b'], vertex colors: {0: 0, 1: 2, 3: True, 9: False})
+             edge colors: [5, 7, 11, 13, 'a', 'b'], 
+             vertex colors: {0: 0, 1: 2, 3: True, 9: False})
             sage: M.merge_vertices(0, 1, color=42)
             sage: M
             ColoredOrientedMap("(0,3,~3,~0,1,2)(~1,5,4,~2)(~4,~5)", "(0,~3)(~0,2,4,~5,~1)(1,~2)(3)(~4,5)",
-             edge colors: [5, 7, 11, 13, 'a', 'b'], vertex colors: {0: 42, 3: True, 9: False})
+             edge colors: [5, 7, 11, 13, 'a', 'b'], 
+             vertex colors: {0: 42, 3: True, 9: False})
         """
 
         if check:
