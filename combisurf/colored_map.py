@@ -122,11 +122,11 @@ class ColoredOrientedMap(OrientedMap):
         Return the id of the vertex v incident to h (= half edge of minimal label incident to v).
         """
         h = self._check_half_edge_or_negative(h)
-        if h <0 :
+        if h < 0:
             return(-1)
         elif h >= len(self._vp):
             raise ValueError(f"half-edge number out of range (={h})")
-        else :
+        else:
             return min(perm_orbit(self._vp, h))
 
     def vertex_color(self, h):
@@ -234,7 +234,7 @@ class ColoredOrientedMap(OrientedMap):
         """
 
         n = len(self._vp)
-        if h0 < 0 :
+        if h0 < 0:
             if n == 0 and v0_color is None:
                     self._vertex_colors[0] = self.vertex_color(-1)
             else:
@@ -283,32 +283,32 @@ class ColoredOrientedMap(OrientedMap):
         self._edge_colors.append(e_color)
 
         if h0 < 0 and h1 < 0:
-            if v0_color is not None :
+            if v0_color is not None:
                 self._vertex_colors[n] = v0_color
-            if h0 == h1 and v1_color is not None :
+            if h0 == h1 and v1_color is not None:
                 self._vertex_colors[n+1] = v1_color
 
         elif h0 >= 0 and h1 >= 0:
-            if v0 == v1 :
-                if h0 == h1 :
-                    if v0_color is not None :
+            if v0 == v1:
+                if h0 == h1:
+                    if v0_color is not None:
                         self._vertex_colors[n] = v0_color
-                else :
+                else:
                     self._vertex_colors[max(self._v_id(h0),self._v_id(h1))] = self._vertex_colors[min(self._v_id(h0),self._v_id(h1))]
-                    if v0_color is not None :
+                    if v0_color is not None:
                         self._vertex_colors[self._v_id(h0)] = v0_color
-                    if v1_color is not None :
+                    if v1_color is not None:
                         self._vertex_colors[self._v_id(h1)] = v1_color
-            else :
+            else:
                 self.vertex_colors.pop(max(v0, v1))
-                if v0_color is not None :
+                if v0_color is not None:
                     self._vertex_colors[seld._v_id(h0)] = v0_color
-                elif c0 is not None :
+                elif c0 is not None:
                     if c1 is None or c1 == 0:
                         self._vertex_colors[seld._v_id(h0)] = c0
-                    else :
+                    else:
                         self._vertex_colors[seld._v_id(h0)] = None
-                elif c1 is not None :
+                elif c1 is not None:
                     self._vertex_colors[seld._v_id(h0)] = c1
 
 
@@ -449,7 +449,7 @@ class ColoredOrientedMap(OrientedMap):
         if h == self._v_id(h):
             if self.next_at_vertex(h) == h:
                 self._vertex_colors.pop(h)
-            else :
+            else:
                 nh = self.next_at_vertex(h)
                 colh = self.vertex_color(h)
         recycle = True
@@ -522,10 +522,10 @@ class ColoredOrientedMap(OrientedMap):
                 self._check_half_edge(c)
 
         new_color = color
-        if color is None :
+        if color is None:
             for c in corners:
                 if self.vertex_color(c) is not None:
-                    if new_color is None or new_color == self.vertex_color(c) :
+                    if new_color is None or new_color == self.vertex_color(c):
                         new_color = self.vertex_color(c)
                     else:
                         new_color = None
