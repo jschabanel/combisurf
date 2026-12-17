@@ -35,7 +35,7 @@ def bridge(m1, m2, r1=None, r2=None, check=True):
         m1._check()
         m2._check()
 
-    if r1 is None :
+    if r1 is None:
         r1 = len(m1._vp)-2
     if r2 is None:
         r2 = len(m2._vp)-2
@@ -76,7 +76,7 @@ def peninsula(m1, m2, r1=None, r2=None, check=True):
         m1._check()
         m2._check()
 
-    if r1 is None :
+    if r1 is None:
         r1 = len(m1._vp)-2
     if r2 is None:
         r2 = len(m2._vp)-2
@@ -183,7 +183,7 @@ def split_vertex(m, k, r=None, check=True):
             if c == r:
                 if i==k-1:
                     k_max = True
-                else : 
+                else:
                     raise ValueError("k is larger than the degree of the vertex")
         if k_max:
             m.add_edge(-1, m.previous_in_face(r))

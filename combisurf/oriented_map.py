@@ -3575,7 +3575,7 @@ class OrientedMap:
             sage: from combisurf import OrientedMap
             sage: m =OrientedMap(vp="(0,1,2)(~0)(~1)(~2)", mutable=True)
             sage: m.insert_edge(0, 2)
-            sage: m         
+            sage: m
             OrientedMap("(0,~3)(~0)(1,2,3)(~1)(~2)", "(0,~0,~3,2,~2,1,~1,3)")
 
             sage: M = OrientedMap(vp="(0,1,2)(~0)(~1)(~2)", mutable=True)
@@ -3678,7 +3678,6 @@ class OrientedMap:
             vp[2 * e] = h1
             vp[h0_vp_prev] = 2 * e
             vp[h1_vp_prev] = 2 * e + 1
-            
 
     def reverse_orientation(self, e, check=True):
         r"""
