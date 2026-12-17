@@ -69,7 +69,8 @@ class ColoredOrientedMap(OrientedMap):
         vertices = perm_cycles_to_string(vp_cycles, edge_like=True)
         fp_cycles = perm_cycles(self._fp)
         faces = perm_cycles_to_string(fp_cycles, edge_like=True)
-        return f"ColoredOrientedMap(\"{vertices}\", \"{faces}\", \n edge colors: {self._edge_colors}, \n vertex colors: {self._vertex_colors})"
+        vertex_color_str = "{" + ", ".join(f"{key}: {self._vertex_colors[key]!r}" for key in sorted(self._vertex_colors)) + "}"
+        return f"ColoredOrientedMap(\"{vertices}\", \"{faces}\", \n edge colors: {self._edge_colors}, \n vertex colors: {vertex_color_str})"
 
     __repr__=__str__
 
@@ -78,6 +79,21 @@ class ColoredOrientedMap(OrientedMap):
         Return a copy of this oriented map.
 
         If ``mutable`` is set to ``True`` or ``False`` return respectively an immutable or mutable version of the map.
+
+        EXAMPLES::
+            sage: from combisurf import ColoredOrientedMap
+            sage: M = ColoredOrientedMap(vp="(0, 1, 2)(~0, 3, ~3)(~1,~2)", vcolors={0:0, 1:2, 3:None}, ecolors = [5, 7, 11, 13], mutable=True)
+            sage: M2 = M.copy()
+            sage: M2.add_edge(0, -1, e_color = 42, v0_color=True)
+            sage: M
+            ColoredOrientedMap("(0,1,2)(~0,3,~3)(~1,~2)", "(0,~3,~0,2,~1)(1,~2)(3)", 
+             edge colors: [5, 7, 11, 13], 
+             vertex colors: {0: 0, 1: 2, 3: None})
+            sage: M2
+            ColoredOrientedMap("(0,4,1,2)(~0,3,~3)(~1,~2)(~4)", "(0,~3,~0,2,~1,4,~4)(1,~2)(3)", 
+             edge colors: [5, 7, 11, 13, 42], 
+             vertex colors: {0: 0, 1: 2, 3: None, 9: None})
+
         """
 
         if mutable is None:
@@ -91,8 +107,8 @@ class ColoredOrientedMap(OrientedMap):
         m._fp = self._fp[:]
         m._vp = self._vp[:]
         m._mutable = mutable
-        m._edge_colors = self._edge_colors
-        m._vertex_colors = self._vertex_colors
+        m._edge_colors = self._edge_colors[:]
+        m._vertex_colors = self._vertex_colors.copy()
         return m
 
     def edge_color(self, e):
@@ -247,7 +263,7 @@ class ColoredOrientedMap(OrientedMap):
             sage: M
             ColoredOrientedMap("(0,~4)(~0,3,~3)(1,2,4)(~1,~2)", "(0,~3,~0,~4,2,~1,4)(1,~2)(3)",
             edge colors: [5, 7, 11, 13, 42],
-            vertex colors: {0: 0, 1: 2, 3: None, 2: 0})
+            vertex colors: {0: 0, 1: 2, 2: 0, 3: None})
 
             sage: M = ColoredOrientedMap(vp=[0, 1],  vcolors={0:0, 1:1}, ecolors=[7], mutable=True)
             sage: M.insert_edge(-1, -2, e_color='loop', v0_color='n')
@@ -414,11 +430,11 @@ class ColoredOrientedMap(OrientedMap):
             sage: M.move_half_edge(1, 10)
             sage: M
             ColoredOrientedMap("(0,1,2)(~0,~1,~3,~4,5)(~2,~5,6)(3,4)(~6,7,~7)", "(0,5,~2,1,~0,2,6,~7,~6,~5,~4,3,~1)(~3,4)(7)",
-             edge colors: [0, 1, 0, 1, 0, 1, 0, 1], vertex colors: {0: 0, 1: 0, 5: 1, 13: 1, 6: 1})
+             edge colors: [0, 1, 0, 1, 0, 1, 0, 1], vertex colors: {0: 0, 1: 0, 5: 1, 6: 1, 13: 1})
             sage: M.move_half_edge(12, -1, v_color=42)
             sage: M
              ColoredOrientedMap("(0,1,2)(~0,~1,~3,~4,5)(~2,~5)(3,4)(6)(~6,7,~7)", "(0,5,~2,1,~0,2,~5,~4,3,~1)(~3,4)(6,~7,~6)(7)",
-             edge colors: [0, 1, 0, 1, 0, 1, 0, 1], vertex colors: {0: 0, 1: 0, 5: 1, 13: 1, 6: 1, 12: 42})
+             edge colors: [0, 1, 0, 1, 0, 1, 0, 1], vertex colors: {0: 0, 1: 0, 5: 1, 6: 1, 12: 42, 13: 1})
         """
 
         if check:
@@ -492,11 +508,11 @@ class ColoredOrientedMap(OrientedMap):
             sage: M.merge_vertices(3, 8)
             sage: M
             ColoredOrientedMap("(0,1,2)(~0,3,~3)(~1,5,4,~2)(~4,~5)", "(0,~3,~0,2,4,~5,~1)(1,~2)(3)(~4,5)",
-             edge colors: [5, 7, 11, 13, 'a', 'b'], vertex colors: {0: 0, 1: 2, 9: False, 3: True})
+             edge colors: [5, 7, 11, 13, 'a', 'b'], vertex colors: {0: 0, 1: 2, 3: True, 9: False})
             sage: M.merge_vertices(0, 1, color=42)
             sage: M
             ColoredOrientedMap("(0,3,~3,~0,1,2)(~1,5,4,~2)(~4,~5)", "(0,~3)(~0,2,4,~5,~1)(1,~2)(3)(~4,5)",
-             edge colors: [5, 7, 11, 13, 'a', 'b'], vertex colors: {9: False, 3: True, 0: 42})
+             edge colors: [5, 7, 11, 13, 'a', 'b'], vertex colors: {0: 42, 3: True, 9: False})
         """
 
         if check:

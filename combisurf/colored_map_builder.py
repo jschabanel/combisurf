@@ -78,7 +78,7 @@ def peninsula_3col(m1, m2, r1=None, r2=None, check=True):
             sage: peninsula_3col(M1, M2)  
              ColoredOrientedMap("(0,1,2,3)(~0)(~1,~3)(~2)", "(0,~0,3,~1)(1,~3,2,~2)", 
              edge colors: [None, None, None, None], 
-             vertex colors: {1: 1, 3: 2, 5: 2, 0: 0})
+             vertex colors: {0: 0, 1: 1, 3: 2, 5: 2})
     """
 
     if check:
@@ -122,7 +122,7 @@ def sew_face_3col(mgray, mred, cw, rgray=None, rred = None, check=True):
             sage: from combisurf import ColoredOrientedMap
             sage: from combisurf.colored_map_builder import sew_face_3col
             sage: M = ColoredOrientedMap(vp="(5, ~0)(0, ~1)(1,~2)(2,~3)(3,~4)(4,~5)", vcolors={0:1, 2:0, 4:1, 6:0, 8:1, 10:0}, mutable =True)
-            sage: H = ColoredOrientedMap(vp="(0,1,2)(~0,~2,~1)", vcolors={0:0, 1:2})
+            sage: H = ColoredOrientedMap(vp="(0,1,2)(~0,~2)(~1)", vcolors={0:0, 1:2, 3:2})
             sage: sew_face_3col(M, H, [1, 0, 2, 2])
              ColoredOrientedMap("(0,~9,~1)(~0,5,9)(1,~2)(2,6,~3)(3,~4)(4,7,8,~5)(~6,~8)(~7)", "(0,9)(~0,~1,~2,~3,~4,~5)(1,~9,5,8,~6,2)(3,6,~8,7,~7,4)", 
              edge colors: [None, None, None, None, None, None, None, None, None, None], 
@@ -191,18 +191,19 @@ def expand_vertex_3col(mred, mgray, cw,  rred=None, rgray=None, swap=False, shif
             sage: H = ColoredOrientedMap(vp="(0,1,2,3)(~0,~1)(~3,~2)", vcolors={0:0,1:2,5:2}, mutable=True)
             sage: expand_vertex_3col(H, atomic_3colmap(), [2])
              ColoredOrientedMap("(0,4)(~0,~1,~4)(1,2,3)(~2,~3)", "(0,~4)(~0,4,~1,3,~2,1)(2,~3)",
-             edge colors: [None, None, None, None, None], vertex colors: {0: 0, 1: 2, 5: 2, 2: 0})
+             edge colors: [None, None, None, None, None], 
+             vertex colors: {0: 0, 1: 2, 2: 0, 5: 2})
 
             sage: M = ColoredOrientedMap(vp="(~0,1)(~1,2)(~2,3,4)(~3,0)(~4)", vcolors={0:1,2:0,4:1,6:0,9:1}, mutable=True)
             sage: H = ColoredOrientedMap(vp="(0,1,2,3)(~0,~1)(~3,~2)", vcolors={0:0,1:2,5:2}, mutable=True)
             sage: expand_vertex_3col(H.copy(), M, [0,1,0,1,0,0,0])
              ColoredOrientedMap("(0,9)(~0,~1,~9)(1,~6,7,8)(2,~7,4)(~2,~3)(3,~8)(~4,5)(~5,6)", "(0,~9)(~0,9,~1,8,3,~2,4,5,6,1)(2,~3,~8,7)(~4,~7,~6,~5)", 
              edge colors: [None, None, None, None, None, None, None, None, None, None], 
-             vertex colors: {0: 0, 1: 2, 5: 2, 9: 0, 11: 1, 6: 1, 4: 1, 2: 0})
+             vertex colors: {0: 0, 1: 2, 2: 0, 4: 1, 5: 2, 6: 1, 9: 0, 11: 1})
             sage: expand_vertex_3col(H.copy(), M, [0,1,0,1,0,0,0], shift=True)
              ColoredOrientedMap("(0,9)(~0,~1,~9)(1,~8)(2,~4,5)(~2,~3)(3,8,~6,7)(4,~7)(~5,6)", "(0,~9)(~0,9,~1,~8,3,~2,5,6,8,1)(2,~3,7,4)(~4,~7,~6,~5)", 
              edge colors: [None, None, None, None, None, None, None, None, None, None], 
-             vertex colors: {0: 0, 1: 2, 5: 2, 8: 1, 11: 1, 6: 0, 4: 0, 2: 1})
+             vertex colors: {0: 0, 1: 2, 2: 1, 4: 0, 5: 2, 6: 0, 8: 1, 11: 1})
     """
 
     if check:
