@@ -86,12 +86,12 @@ class ColoredOrientedMap(OrientedMap):
             sage: M2 = M.copy()
             sage: M2.add_edge(0, -1, e_color = 42, v0_color=True)
             sage: M
-            ColoredOrientedMap("(0,1,2)(~0,3,~3)(~1,~2)", "(0,~3,~0,2,~1)(1,~2)(3)", 
-             edge colors: [5, 7, 11, 13], 
+            ColoredOrientedMap("(0,1,2)(~0,3,~3)(~1,~2)", "(0,~3,~0,2,~1)(1,~2)(3)",
+             edge colors: [5, 7, 11, 13],
              vertex colors: {0: 0, 1: 2, 3: None})
             sage: M2
-            ColoredOrientedMap("(0,4,1,2)(~0,3,~3)(~1,~2)(~4)", "(0,~3,~0,2,~1,4,~4)(1,~2)(3)", 
-             edge colors: [5, 7, 11, 13, 42], 
+            ColoredOrientedMap("(0,4,1,2)(~0,3,~3)(~1,~2)(~4)", "(0,~3,~0,2,~1,4,~4)(1,~2)(3)",
+             edge colors: [5, 7, 11, 13, 42],
              vertex colors: {0: 0, 1: 2, 3: None, 9: None})
 
         """
@@ -137,7 +137,7 @@ class ColoredOrientedMap(OrientedMap):
         try:
             return self._vertex_colors[self._v_id(h)]
         except:
-            return None 
+            return None
 
 
     def submap(self, edges, mutable=False, check=True):
@@ -268,7 +268,7 @@ class ColoredOrientedMap(OrientedMap):
             sage: M = ColoredOrientedMap(vp=[0, 1],  vcolors={0:0, 1:1}, ecolors=[7], mutable=True)
             sage: M.insert_edge(-1, -2, e_color='loop', v0_color='n')
             sage: M
-            ColoredOrientedMap("(0)(~0)(1,~1)", "(0,~0)(1)(~1)", 
+            ColoredOrientedMap("(0)(~0)(1,~1)", "(0,~0)(1)(~1)",
             edge colors: [7, 'loop'],
             vertex colors: {0: 0, 1: 1, 2: 'n'})
         """
@@ -281,7 +281,7 @@ class ColoredOrientedMap(OrientedMap):
 
         OrientedMap.insert_edge(self, h0=h0, h1=h1, e=e, check=check)
         self._edge_colors.append(e_color)
-        
+
         if h0 < 0 and h1 < 0:
             if v0_color is not None :
                 self._vertex_colors[n] = v0_color
@@ -290,25 +290,25 @@ class ColoredOrientedMap(OrientedMap):
 
         elif h0 >= 0 and h1 >= 0:
             if v0 == v1 :
-                if h0 == h1 : 
-                    if v0_color is not None : 
+                if h0 == h1 :
+                    if v0_color is not None :
                         self._vertex_colors[n] = v0_color
-                else : 
+                else :
                     self._vertex_colors[max(self._v_id(h0),self._v_id(h1))] = self._vertex_colors[min(self._v_id(h0),self._v_id(h1))]
                     if v0_color is not None :
-                        self._vertex_colors[self._v_id(h0)] = v0_color 
+                        self._vertex_colors[self._v_id(h0)] = v0_color
                     if v1_color is not None :
                         self._vertex_colors[self._v_id(h1)] = v1_color
-            else : 
+            else :
                 self.vertex_colors.pop(max(v0, v1))
-                if v0_color is not None : 
+                if v0_color is not None :
                     self._vertex_colors[seld._v_id(h0)] = v0_color
-                elif c0 is not None : 
+                elif c0 is not None :
                     if c1 is None or c1 == 0:
                         self._vertex_colors[seld._v_id(h0)] = c0
                     else :
                         self._vertex_colors[seld._v_id(h0)] = None
-                elif c1 is not None : 
+                elif c1 is not None :
                     self._vertex_colors[seld._v_id(h0)] = c1
 
 
