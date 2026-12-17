@@ -64,7 +64,7 @@ class ColoredOrientedMap(OrientedMap):
                             raise ValueError(f"multiple values for {v} in vcolors")
                 self._vertex_colors[v[0]] = col
 
-    def __str__ (self):
+    def __str__(self):
         vp_cycles = perm_cycles(self._vp)
         vertices = perm_cycles_to_string(vp_cycles, edge_like=True)
         fp_cycles = perm_cycles(self._fp)
@@ -72,15 +72,17 @@ class ColoredOrientedMap(OrientedMap):
         vertex_color_str = "{" + ", ".join(f"{key}: {self._vertex_colors[key]!r}" for key in sorted(self._vertex_colors)) + "}"
         return f"ColoredOrientedMap(\"{vertices}\", \"{faces}\", \n edge colors: {self._edge_colors}, \n vertex colors: {vertex_color_str})"
 
-    __repr__=__str__
+    __repr__ = __str__
 
     def copy(self, mutable=None):
         r"""
         Return a copy of this oriented map.
 
-        If ``mutable`` is set to ``True`` or ``False`` return respectively an immutable or mutable version of the map.
+        If ``mutable`` is set to ``True`` or ``False`` return respectively an
+        immutable or mutable version of the map.
 
         EXAMPLES::
+
             sage: from combisurf import ColoredOrientedMap
             sage: M = ColoredOrientedMap(vp="(0, 1, 2)(~0, 3, ~3)(~1,~2)", vcolors={0:0, 1:2, 3:None}, ecolors = [5, 7, 11, 13], mutable=True)
             sage: M2 = M.copy()
