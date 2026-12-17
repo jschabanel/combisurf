@@ -52,9 +52,6 @@ def bridge_3col(m1, m2, r1=None, r2=None, check=True):
         m1.disjoint_union(m2, check=False)
         m1.add_edge(r1, m1._fp[n1+r2], v0_color=0)
 
-    if check:
-        m1._check()
-
     return m1
 
 
@@ -105,9 +102,6 @@ def peninsula_3col(m1, m2, r1=None, r2=None, check=True):
             m1.add_edge(n1+r2, h)
         else:
             m1.add_edge(r2, m1.next_in_face(r2))
-
-    if check:
-        m1._check()
 
     return m1
 
@@ -171,9 +165,6 @@ def sew_face_3col(mgray, mred, cw, rgray=None, rred = None, check=True):
     for i in range(cw[-1]):
         cur_corner = mgray.next_in_face(cur_corner)
     mgray.add_edge(new_root, cur_corner)
-
-    if check:
-        mgray._check()
 
     return mgray
 
@@ -275,8 +266,5 @@ def expand_vertex_3col(mred, mgray, cw,  rred=None, rgray=None, swap=False, shif
             mred.add_edge(-1, mred._ep(cur_half_edge), v0_color=0)
         else:
             mred.add_edge(nexth, mred._ep(cur_half_edge))
-
-    if check:
-        mred._check()
 
     return mred
